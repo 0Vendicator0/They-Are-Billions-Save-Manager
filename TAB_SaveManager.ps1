@@ -8,8 +8,8 @@ param(
     [switch]$AutoLaunched
 )
 
-$script:AppVersion = "1.3.1"
-$script:GitHubRepo = "bcalvez29820-design/They-Are-Billions-Save-Manager"
+$script:AppVersion = "1.3.2"
+$script:GitHubRepo = "0Vendicator0/They-Are-Billions-Save-Manager"
 
 Add-Type -AssemblyName PresentationFramework
 Add-Type -AssemblyName PresentationCore

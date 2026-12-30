@@ -29,7 +29,7 @@ A modern, lightweight WPF Save Manager for **They Are Billions** (**GOG** & **St
 
 ## Installation & Usage
 
-1. Download the latest `.zip` from the **[Releases](https://github.com/bcalvez29820-design/They-Are-Billions-Save-Manager/releases)** page.
+1. Download the latest `.zip` from the **[Releases](https://github.com/0Vendicator0/They-Are-Billions-Save-Manager/releases)** page.
 2. Extract it into a dedicated folder **outside** your `Saves` folder (e.g., `Documents\My Games\They Are Billions\TAB Save Manager\`).
 3. Double-click **`Lancer_TAB_SaveManager.vbs`** to launch silently (no PowerShell console window).
 4. Open **Settings** to customize theme, language (**EN / FR**), game auto-launch, System Tray mode, and auto-updates.
