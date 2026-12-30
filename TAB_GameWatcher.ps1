@@ -1,6 +1,6 @@
 ﻿# ==============================================================================
-# TAB_GameWatcher.ps1 - Veille légère en arrière-plan
-# Lance automatiquement TAB_SaveManager.ps1 dès que TheyAreBillions.exe démarre
+# TAB_GameWatcher.ps1 - Lightweight background watcher
+# Automatically launches TAB_SaveManager.ps1 when TheyAreBillions.exe starts
 # ==============================================================================
 
 $mutexName = "Global\TAB_SaveManager_GameWatcher_Mutex"

@@ -1,11 +1,15 @@
 ﻿# ==============================================================================
-# They Are Billions - Save Manager (Edition GitHub)
-# Interface WPF moderne | Compatible Windows PowerShell 5.1+ et PowerShell 7+
+# They Are Billions - Save Manager v1.3.1
+# WPF Modern & Steampunk Theme | EN/FR | Custom Maps | GitHub Auto-Updater
+# Compatible Windows PowerShell 5.1+ & PowerShell 7+
 # ==============================================================================
 
 param(
     [switch]$AutoLaunched
 )
+
+$script:AppVersion = "1.3.1"
+$script:GitHubRepo = "bcalvez29820-design/They-Are-Billions-Save-Manager"
 
 Add-Type -AssemblyName PresentationFramework
 Add-Type -AssemblyName PresentationCore
@@ -14,45 +18,369 @@ Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
-# --- Empêche les doublons de fenêtre ---
+# --- Win32 Interop for Permanent In-Game Health Bars ---
+if (-not ([System.Management.Automation.PSTypeName]'TABKeyHelper').Type) {
+    Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+
+public static class TABKeyHelper {
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+    [DllImport("user32.dll")]
+    public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+
+    [DllImport("user32.dll")]
+    public static extern uint MapVirtualKey(uint uCode, uint uMapType);
+
+    [DllImport("user32.dll")]
+    public static extern short GetAsyncKeyState(int vKey);
+
+    private const uint KEYEVENTF_KEYUP = 0x0002;
+    private const uint KEYEVENTF_EXTENDEDKEY = 0x0001;
+
+    public static void HoldKey(byte vk) {
+        byte scan = (byte)MapVirtualKey(vk, 0);
+        uint flags = (vk == 0xA3) ? KEYEVENTF_EXTENDEDKEY : 0;
+        keybd_event(vk, scan, flags, UIntPtr.Zero);
+    }
+
+    public static void ReleaseKey(byte vk) {
+        byte scan = (byte)MapVirtualKey(vk, 0);
+        uint flags = KEYEVENTF_KEYUP | ((vk == 0xA3) ? KEYEVENTF_EXTENDEDKEY : 0);
+        keybd_event(vk, scan, flags, UIntPtr.Zero);
+    }
+
+    public static bool IsKeyDown(byte vk) {
+        return (GetAsyncKeyState(vk) & 0x8000) != 0;
+    }
+}
+"@
+}
+
+$script:HealthBarKeyMap = @{
+    "F12"        = [byte]0x7B
+    "F11"        = [byte]0x7A
+    "NumPad1"    = [byte]0x61
+    "NumPad0"    = [byte]0x60
+    "ScrollLock" = [byte]0x91
+    "RightCtrl"  = [byte]0xA3
+}
+$script:HealthBarKeyHeld = $false
+$script:HeldHealthBarVk  = [byte]0
+
+
+try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls13
+} catch {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+}
+
+# --- Prevent duplicate windows ---
 $uiMutexName = "Global\TAB_SaveManager_UI_Mutex"
 $uiCreated   = $false
 $uiMutex     = New-Object System.Threading.Mutex($true, $uiMutexName, [ref]$uiCreated)
 if (-not $uiCreated) { exit }
 
-# --- Détection automatique du dossier Saves ---
+# ==============================================================================
+# LOCALIZATION DICTIONARY (EN default / FR)
+# ==============================================================================
+$script:Strings = @{
+    EN = @{
+        AppTitle            = "They Are Billions — Save Manager v$($script:AppVersion)"
+        Subtitle            = "Save Manager v$($script:AppVersion)"
+        NavSaves            = "  My Saves"
+        NavHistory          = "  Auto-Backup & History"
+        NavMaps             = "  Custom Maps"
+        NavBin              = "  Recycle Bin"
+        NavSettings         = "  Settings"
+        TitleSaves          = "My Saves"
+        TitleHistory        = "Auto-Backup & History"
+        TitleMaps           = "Custom Maps (Workshop & Local)"
+        TitleBin            = "Recycle Bin (Current Session)"
+        TitleSettings       = "Settings"
+        BtnLaunchGame       = "Launch Game"
+        BtnHideToTray       = "Minimize (Tray)"
+        BtnOpenDir          = "Open Saves"
+        BtnRefresh          = "Refresh"
+        BtnKillGame         = "Emergency Kill (Game)"
+        BadgeUpdateFmt      = "Update v{0} Available"
+        LblAutoBackupSide   = "IN-GAME AUTO-BACKUP"
+        LblGameStatusSide   = "GAME STATUS (LIVE)"
+        WatchStopped        = "Stopped"
+        WatchActiveSide     = "ACTIVE (protecting)"
+        GameActive          = "RUNNING (close game before restoring)"
+        GameClosed          = "Game closed (ready)"
+        GameClosingSoon     = "Auto-closing in 5s..."
+        FolderPrefix        = "Folder:"
+        LogTitle            = "Activity Log"
+        SavesGuideBold      = "Just lost a mission? "
+        SavesGuideText1     = "1) Close the game (or use Emergency Kill before defeat).  2) Select your save below.  3) Click Undo Defeat or restore an older point in Auto-Backup & History."
+        ColFile             = "File"
+        ColSize             = "Size"
+        ColModified         = "Modified"
+        ColCheck            = ".zxcheck Pair"
+        ColZip              = "ZIP Archive"
+        ColDiag             = "Status"
+        CardUndoTitle       = "Undo Defeat"
+        CardUndoDesc        = "Restores the game's _Backup auto-save made before defeat."
+        CardManualTitle     = "Backup Now"
+        CardManualDesc      = "Creates a manual safety point (with note) before a big wave."
+        CardRepairTitle     = "Repair Loading"
+        CardRepairDesc      = "Recreates the _Backup pair if the game fails to load."
+        CardPlanBTitle      = "Plan B: Campaign Map"
+        CardPlanBDesc       = "Returns to the world map right before the mission (~)."
+        HistHeaderTitle     = "Automatic backup while playing"
+        HistHeaderDesc      = "Automatically copies your mission save every 5 seconds when updated, never overwriting with a ~12 KB defeat save."
+        HistSummaryFmt      = "Active thresholds: {0} KB min | {1} max backups (configurable in Settings)"
+        BtnStartWatch       = "Start Auto-Backup"
+        BtnStopWatch        = "Stop Auto-Backup"
+        WatchStateStopped   = "Status: Stopped"
+        WatchStateActive    = "ACTIVE (scanning every 5s)"
+        ColDate             = "Date & Time"
+        ColType             = "Type"
+        ColSaveFile         = "Save (.zxsav)"
+        ColNote             = "Note / Label"
+        BtnRestore1Click    = "Restore (1-Click)"
+        BtnEditNote         = "Add / Edit Note"
+        BtnDeleteBackup     = "Delete"
+        BtnOpenBackups      = "Open _Backups_TAB"
+        MapsHeaderTitle     = "Import Custom Maps (Steam Workshop & Local)"
+        MapsHeaderDesc      = "Paste a Steam Workshop URL or Map ID (downloads via SteamCMD into CustomLevels), or import a local .zip / .zxsav map."
+        BtnOpenWorkshop     = "Browse Steam Workshop"
+        BtnDownloadWorkshop = "Download from Workshop"
+        BtnImportLocalMap   = "Import Local (.zip / .zxsav)"
+        ColMapName          = "Custom Map"
+        ColMapPath          = "Location"
+        BtnDeleteMap        = "Delete Selected Map"
+        BtnOpenMapsDir      = "Open CustomLevels"
+        BinGuideBold        = "Windows Recycle Bin Recovery: "
+        BinGuideText        = "If you manually deleted a save, check the pair (.zxsav + .zxcheck) below and click Restore. Original files stay in the Recycle Bin."
+        ColOrigName         = "Original Name"
+        ColDeleted          = "Deleted On"
+        BtnRestoreBin       = "Restore Checked to Saves"
+        BtnToggleAllBin     = "Check / Uncheck All"
+        BtnScanBin          = "Rescan Recycle Bin"
+        SetSecLangUpd       = "APPEARANCE, LANGUAGE & UPDATES"
+        LblLanguage         = "Interface language:"
+        LblTheme            = "Visual theme:"
+        ChkCheckUpdates     = "Automatically check for updates on GitHub at startup"
+        BtnCheckUpdateNow   = "Check for Updates"
+        LblCurrentVer       = "Current version: v$($script:AppVersion)"
+        SetSecAuto          = "GAME AUTOMATION & COMFORT"
+        ChkLaunchWithGame   = "Automatically open Save Manager when launching the game (GOG / Steam)"
+        ChkLaunchWithGameD  = "Installs a lightweight background watcher at Windows startup that detects TheyAreBillions.exe."
+        ChkStartInTray      = "Start minimized to System Tray when launched with the game"
+        ChkStartInTrayD     = "Prevents the window from popping over the game (right-click the zombie tray icon for quick actions)."
+        ChkAutoStartBackup  = "Automatically start Auto-Backup when Save Manager opens"
+        ChkAutoStartBackupD = "Protects your saves immediately on launch."
+        ChkNotifyAuto       = "Show a discreet Windows notification on each Auto-Backup"
+        ChkNotifyAutoD      = "Confirms a save was backed up without leaving the game."
+        ChkCloseAfterGame   = "Automatically close Save Manager after exiting They Are Billions"
+        ChkCloseAfterGameD  = "Cleanly closes the tool 5 seconds after the game exits."
+        LblWatcherPrefix    = "Windows Watcher: "
+        WatcherActive       = "ACTIVE (tool will auto-open with the game)"
+        WatcherOff          = "Disabled (manual launch only)"
+        SetSecBackup        = "AUTO-BACKUP SETTINGS"
+        LblMinKB            = "Minimum mission save size (KB):"
+        LblMinKBHint        = "(ignores ~12 KB defeat saves)"
+        LblMaxKeep          = "Maximum Auto-Backups to keep:"
+        LblMaxKeepHint      = "(auto-rotates oldest backups)"
+        SetSecPaths         = "FOLDERS & GAME EXECUTABLE (GOG / STEAM)"
+        LblGameExe          = "Game executable (TheyAreBillions.exe): "
+        BtnAutoDetect       = "Auto-Detect"
+        BtnBrowse           = "Browse..."
+        LblSavesFolder      = "They Are Billions Saves folder:"
+        BtnSaveSettings     = "Save Settings"
+        BtnOpenAppDir       = "Open Tool Folder"
+        BtnResetSettings    = "Reset Defaults"
+        TrayOpen            = "Open Save Manager"
+        TrayBackup          = "Backup Now"
+        TrayLaunch          = "Launch They Are Billions"
+        TrayKill            = "Emergency Kill (Game)"
+        TrayQuit            = "Quit"
+        SetSecHealthBar     = "PERMANENT HEALTH BARS (IN-GAME)"
+        ChkPermHealthBars   = "Keep Unit & Building Health Bars permanently visible in-game"
+        LblHealthBarKey     = "Key bound in-game:"
+        HealthBarTipWhatB   = "What this does: "
+        HealthBarTipWhatT   = "Automatically holds the health-bar key whenever They Are Billions is focused (even after Alt+Tab or starting a new game), and instantly releases it when you switch back to Windows, Discord, or your browser."
+        HealthBarTipKeyB    = "Recommended in-game setup: "
+        HealthBarTipKeyT    = "In They Are Billions > Options > Controls > Show Health Bars, bind F12 (recommended: never types characters in save names and has no Windows shortcut conflict) or NumPad 1 as a reliable fallback. Avoid Alt (causes Alt+Tab / Alt+F4 conflicts)."
+        TrayHealthOn        = "Permanent Health Bars: ON"
+        TrayHealthOff       = "Permanent Health Bars: OFF"
+        UpdateChecking      = "Checking GitHub for updates..."
+        UpdateUpToDate      = "You are up to date (v$($script:AppVersion))."
+        UpdateAvailTitle    = "Update Available"
+        UpdateAvailMsg      = "A new version (v{0}) is available on GitHub!`r`nCurrent version: v{1}`r`n`r`nDo you want to download and install it automatically?`r`n(Your config.json and _Backups_TAB folder will be preserved.)"
+        UpdateErr           = "Unable to check for updates: {0}"
+    }
+    FR = @{
+        AppTitle            = "They Are Billions — Save Manager v$($script:AppVersion)"
+        Subtitle            = "Save Manager v$($script:AppVersion)"
+        NavSaves            = "  Mes Sauvegardes"
+        NavHistory          = "  Auto-Backup & Historique"
+        NavMaps             = "  Custom Maps"
+        NavBin              = "  Corbeille"
+        NavSettings         = "  Paramètres"
+        TitleSaves          = "Mes Sauvegardes"
+        TitleHistory        = "Auto-Backup & Historique"
+        TitleMaps           = "Custom Maps (Workshop & Local)"
+        TitleBin            = "Corbeille (Session en cours)"
+        TitleSettings       = "Paramètres"
+        BtnLaunchGame       = "Lancer le jeu"
+        BtnHideToTray       = "Réduire (Tray)"
+        BtnOpenDir          = "Ouvrir Saves"
+        BtnRefresh          = "Actualiser"
+        BtnKillGame         = "Arrêt d'urgence (Kill jeu)"
+        BadgeUpdateFmt      = "MAJ v{0} disponible"
+        LblAutoBackupSide   = "AUTO-BACKUP EN JEU"
+        LblGameStatusSide   = "ÉTAT DU JEU (EN DIRECT)"
+        WatchStopped        = "Arrêté"
+        WatchActiveSide     = "ACTIF (protection en cours)"
+        GameActive          = "ACTIF (ferme le jeu avant de restaurer)"
+        GameClosed          = "Jeu fermé (prêt)"
+        GameClosingSoon     = "Fermeture auto dans 5s..."
+        FolderPrefix        = "Dossier :"
+        LogTitle            = "Journal d'activité"
+        SavesGuideBold      = "Tu viens de perdre une partie ? "
+        SavesGuideText1     = "1) Ferme le jeu (ou utilise Arrêt d'urgence avant la fin).  2) Clique sur ta partie.  3) Clique sur Annuler ma défaite ou restaure un point précis dans Auto-Backup & Historique."
+        ColFile             = "Fichier"
+        ColSize             = "Taille"
+        ColModified         = "Modifié le"
+        ColCheck            = "Paire .zxcheck"
+        ColZip              = "Archive ZIP"
+        ColDiag             = "Diagnostic"
+        CardUndoTitle       = "Annuler ma défaite"
+        CardUndoDesc        = "Charge la sauvegarde auto (_Backup) faite avant de perdre."
+        CardManualTitle     = "Sauvegarder maintenant"
+        CardManualDesc      = "Crée un point de secours manuel (avec note) avant une vague."
+        CardRepairTitle     = "Réparer le chargement"
+        CardRepairDesc      = "Recrée la paire _Backup si le jeu affiche une erreur."
+        CardPlanBTitle      = "Plan B : Carte Campagne"
+        CardPlanBDesc       = "Revient sur la carte du monde avant la mission (~)."
+        HistHeaderTitle     = "Sauvegarde automatique pendant que tu joues"
+        HistHeaderDesc      = "Copie automatiquement ta mission toutes les 5 secondes dès que le jeu sauvegarde, sans jamais écraser avec un écran de défaite (~12 Ko)."
+        HistSummaryFmt      = "Seuils actifs : {0} Ko min. | {1} backups max (réglable dans Paramètres)"
+        BtnStartWatch       = "Démarrer l'Auto-Backup"
+        BtnStopWatch        = "Arrêter l'Auto-Backup"
+        WatchStateStopped   = "État : Arrêté"
+        WatchStateActive    = "ACTIF (scan toutes les 5s)"
+        ColDate             = "Date & Heure"
+        ColType             = "Type"
+        ColSaveFile         = "Sauvegarde (.zxsav)"
+        ColNote             = "Note / Étiquette"
+        BtnRestore1Click    = "Restaurer (1 clic)"
+        BtnEditNote         = "Ajouter / Modifier note"
+        BtnDeleteBackup     = "Supprimer"
+        BtnOpenBackups      = "Ouvrir _Backups_TAB"
+        MapsHeaderTitle     = "Importer des Custom Maps (Steam Workshop & Local)"
+        MapsHeaderDesc      = "Colle un lien Steam Workshop ou un ID de carte (télécharge via SteamCMD dans CustomLevels), ou importe une carte locale (.zip / .zxsav)."
+        BtnOpenWorkshop     = "Ouvrir Steam Workshop"
+        BtnDownloadWorkshop = "Télécharger du Workshop"
+        BtnImportLocalMap   = "Importer local (.zip / .zxsav)"
+        ColMapName          = "Carte personnalisée"
+        ColMapPath          = "Emplacement"
+        BtnDeleteMap        = "Supprimer la carte"
+        BtnOpenMapsDir      = "Ouvrir CustomLevels"
+        BinGuideBold        = "Récupération depuis la Corbeille Windows : "
+        BinGuideText        = "Si tu as supprimé une sauvegarde à la main, coche la paire (.zxsav + .zxcheck) ci-dessous puis clique sur Restaurer. Les originaux restent dans la corbeille."
+        ColOrigName         = "Nom d'origine"
+        ColDeleted          = "Supprimé le"
+        BtnRestoreBin       = "Restaurer les fichiers cochés"
+        BtnToggleAllBin     = "Tout cocher / décocher"
+        BtnScanBin          = "Rescanner la Corbeille"
+        SetSecLangUpd       = "APPARENCE, LANGUE & MISES À JOUR"
+        LblLanguage         = "Langue de l'interface :"
+        LblTheme            = "Thème visuel :"
+        ChkCheckUpdates     = "Vérifier automatiquement les mises à jour GitHub au démarrage"
+        BtnCheckUpdateNow   = "Vérifier les mises à jour"
+        LblCurrentVer       = "Version actuelle : v$($script:AppVersion)"
+        SetSecAuto          = "AUTOMATISATION & CONFORT EN JEU"
+        ChkLaunchWithGame   = "Ouvrir automatiquement ce Save Manager quand je lance le jeu (GOG / Steam)"
+        ChkLaunchWithGameD  = "Installe une veille discrète au démarrage de Windows qui détecte TheyAreBillions.exe."
+        ChkStartInTray      = "Démarrer réduit dans la zone de notification (System Tray) avec le jeu"
+        ChkStartInTrayD     = "Évite que la fenêtre passe devant le jeu au lancement (clic droit sur l'icône zombie)."
+        ChkAutoStartBackup  = "Démarrer automatiquement l'Auto-Backup à l'ouverture de l'outil"
+        ChkAutoStartBackupD = "Active la protection des sauvegardes dès le lancement."
+        ChkNotifyAuto       = "Afficher une notification Windows discrète à chaque Auto-Backup"
+        ChkNotifyAutoD      = "Te confirme qu'une sauvegarde vient d'être mise à l'abri sans quitter le jeu."
+        ChkCloseAfterGame   = "Fermer automatiquement l'outil après avoir quitté They Are Billions"
+        ChkCloseAfterGameD  = "Ferme proprement le Save Manager 5 secondes après la fermeture du jeu."
+        LblWatcherPrefix    = "Veille Windows : "
+        WatcherActive       = "ACTIVE (l'outil s'ouvrira tout seul avec le jeu)"
+        WatcherOff          = "Désactivée (ouverture manuelle uniquement)"
+        SetSecBackup        = "RÉGLAGES DE L'AUTO-BACKUP"
+        LblMinKB            = "Taille minimum d'une sauvegarde de mission (Ko) :"
+        LblMinKBHint        = "(ignore les sauvegardes de défaite ~12 Ko)"
+        LblMaxKeep          = "Nombre maximum d'Auto-Backups conservés :"
+        LblMaxKeepHint      = "(rotation automatique des plus anciens)"
+        SetSecPaths         = "DOSSIERS & EXÉCUTABLE DU JEU (GOG / STEAM)"
+        LblGameExe          = "Exécutable du jeu (TheyAreBillions.exe) : "
+        BtnAutoDetect       = "Auto-détecter"
+        BtnBrowse           = "Parcourir..."
+        LblSavesFolder      = "Dossier Saves de They Are Billions :"
+        BtnSaveSettings     = "Enregistrer les réglages"
+        BtnOpenAppDir       = "Ouvrir le dossier de l'outil"
+        BtnResetSettings    = "Réinitialiser par défaut"
+        TrayOpen            = "Ouvrir Save Manager"
+        TrayBackup          = "Sauvegarder maintenant"
+        TrayLaunch          = "Lancer They Are Billions"
+        TrayKill            = "Arrêt d'urgence (Kill jeu)"
+        TrayQuit            = "Quitter"
+        SetSecHealthBar     = "BARRES DE VIE PERMANENTES (EN JEU)"
+        ChkPermHealthBars   = "Garder les barres de vie (unités & bâtiments) affichées en permanence"
+        LblHealthBarKey     = "Touche configurée en jeu :"
+        HealthBarTipWhatB   = "Ce que ça permet : "
+        HealthBarTipWhatT   = "Maintient automatiquement la touche des barres de vie dès que They Are Billions est au premier plan (même après un Alt+Tab ou en début de nouvelle partie), et la relâche instantanément dès que tu reviens sur Windows, Discord ou ton navigateur."
+        HealthBarTipKeyB    = "Touche conseillée (à régler dans le jeu) : "
+        HealthBarTipKeyT    = "Dans They Are Billions > Options > Contrôles > Afficher les barres de vie, assigne F12 (conseillé : n'écrit aucun caractère dans les noms de sauvegardes et ne perturbe aucun raccourci Windows) ou PavNum 1 en alternative sûre. Évite la touche Alt (risque de conflits Alt+Tab / Alt+F4)."
+        TrayHealthOn        = "Barres de vie permanentes : ON"
+        TrayHealthOff       = "Barres de vie permanentes : OFF"
+        UpdateChecking      = "Vérification des mises à jour sur GitHub..."
+        UpdateUpToDate      = "Vous êtes à jour (v$($script:AppVersion))."
+        UpdateAvailTitle    = "Mise à jour disponible"
+        UpdateAvailMsg      = "Une nouvelle version (v{0}) est disponible sur GitHub !`r`nVersion actuelle : v{1}`r`n`r`nVoulez-vous la télécharger et l'installer automatiquement ?`r`n(Votre config.json et votre dossier _Backups_TAB seront conservés.)"
+        UpdateErr           = "Impossible de vérifier les mises à jour : {0}"
+    }
+}
+
+function T {
+    param([string]$Key)
+    $lang = if ($script:Config -and $script:Config.Language -eq "FR") { "FR" } else { "EN" }
+    if ($script:Strings[$lang].ContainsKey($Key)) { return $script:Strings[$lang][$Key] }
+    return $Key
+}
+
+# --- Folder & Game Detection ---
 function Get-InitialSavesDirectory {
     $current = $PSScriptRoot
     $parent  = Split-Path -Path $current -Parent
     $default = Join-Path ([Environment]::GetFolderPath('MyDocuments')) "My Games\They Are Billions\Saves"
-
-    if (Get-ChildItem -LiteralPath $current -Filter "*.zxsav" -ErrorAction SilentlyContinue) {
-        return $current
-    }
-    elseif ($parent -and (Get-ChildItem -LiteralPath $parent -Filter "*.zxsav" -ErrorAction SilentlyContinue)) {
-        return $parent
-    }
-    elseif (Test-Path -LiteralPath $default) {
-        return $default
-    }
-    else {
-        return $current
-    }
+    if (Get-ChildItem -LiteralPath $current -Filter "*.zxsav" -ErrorAction SilentlyContinue) { return $current }
+    elseif ($parent -and (Get-ChildItem -LiteralPath $parent -Filter "*.zxsav" -ErrorAction SilentlyContinue)) { return $parent }
+    elseif (Test-Path -LiteralPath $default) { return $default }
+    else { return $current }
 }
 
-# --- Détection automatique du jeu (GOG, processus actif, Steam) ---
+function Get-CustomLevelsDir {
+    $parent = Split-Path -Path $script:SavesDir -Parent
+    if ($parent -and (Test-Path -LiteralPath $parent)) {
+        return (Join-Path $parent "CustomLevels")
+    }
+    return (Join-Path ([Environment]::GetFolderPath('MyDocuments')) "My Games\They Are Billions\CustomLevels")
+}
+
 function Find-GameExe {
     try {
         $running = Get-Process -Name "TheyAreBillions" -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($running -and $running.Path -and (Test-Path -LiteralPath $running.Path)) {
-            return $running.Path
-        }
+        if ($running -and $running.Path -and (Test-Path -LiteralPath $running.Path)) { return $running.Path }
     } catch { }
 
-    $gogRegPaths = @(
-        "HKLM:\SOFTWARE\WOW6432Node\GOG.com\Games\*",
-        "HKLM:\SOFTWARE\GOG.com\Games\*"
-    )
+    $gogRegPaths = @("HKLM:\SOFTWARE\WOW6432Node\GOG.com\Games\*", "HKLM:\SOFTWARE\GOG.com\Games\*")
     foreach ($regPath in $gogRegPaths) {
         try {
             $keys = Get-ItemProperty -Path $regPath -ErrorAction SilentlyContinue
@@ -86,31 +414,32 @@ function Find-GameExe {
             }
         }
     }
-
     return ""
 }
 
 function Get-GameEditionLabel {
     param([string]$ExePath)
-    if (-not $ExePath -or -not (Test-Path -LiteralPath $ExePath)) { return "Non détecté (configurable dans Paramètres)" }
+    $isFr = ($script:Config.Language -eq "FR")
+    if (-not $ExePath -or -not (Test-Path -LiteralPath $ExePath)) { return $(if ($isFr) { "Non détecté" } else { "Not detected" }) }
     $dir = Split-Path -Path $ExePath -Parent
     if ((Test-Path -LiteralPath (Join-Path $dir "goggame-*.info")) -or ($ExePath -like "*GOG*")) {
-        return "Version GOG détectée"
-    }
-    elseif ($ExePath -like "*Steam*") {
-        return "Version Steam détectée"
-    }
-    else {
-        return "Exécutable local détecté"
+        return $(if ($isFr) { "Version GOG détectée" } else { "GOG Version detected" })
+    } elseif ($ExePath -like "*Steam*") {
+        return $(if ($isFr) { "Version Steam détectée" } else { "Steam Version detected" })
+    } else {
+        return $(if ($isFr) { "Exécutable local détecté" } else { "Local executable detected" })
     }
 }
 
-# --- Gestion de la configuration persistante (config.json) ---
+# --- Persistent Config (config.json) ---
 $script:ConfigPath     = Join-Path $PSScriptRoot "config.json"
 $script:StartupVbsPath = Join-Path ([Environment]::GetFolderPath('Startup')) "TAB_SaveManager_AutoWatcher.vbs"
 $script:WatcherScript  = Join-Path $PSScriptRoot "TAB_GameWatcher.ps1"
 
 $script:Config = [PSCustomObject]@{
+    Language           = "EN"
+    Theme              = "Steampunk"
+    CheckUpdates       = $true
     SavesDir           = Get-InitialSavesDirectory
     GameExePath        = ""
     MinKB              = 25
@@ -118,35 +447,38 @@ $script:Config = [PSCustomObject]@{
     AutoStartBackup    = $true
     LaunchWithGame     = $false
     CloseAfterGame     = $false
-    StartInTray        = $true
-    NotifyOnAutoBackup = $true
+    StartInTray         = $true
+    NotifyOnAutoBackup  = $true
+    PermanentHealthBars = $false
+    HealthBarKey        = "F12"
 }
 
 function Load-Config {
     if (Test-Path -LiteralPath $script:ConfigPath) {
         try {
             $loaded = Get-Content -LiteralPath $script:ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($loaded.Language -in "EN", "FR")          { $script:Config.Language = $loaded.Language }
+            if ($loaded.Theme -in "Dark", "Steampunk")    { $script:Config.Theme    = $loaded.Theme }
+            if ($null -ne $loaded.CheckUpdates)           { $script:Config.CheckUpdates = [bool]$loaded.CheckUpdates }
             if ($loaded.SavesDir -and (Test-Path -LiteralPath $loaded.SavesDir)) { $script:Config.SavesDir = $loaded.SavesDir }
             if ($loaded.GameExePath -and (Test-Path -LiteralPath $loaded.GameExePath)) { $script:Config.GameExePath = $loaded.GameExePath }
-            if ($loaded.MinKB) { $script:Config.MinKB = [int]$loaded.MinKB }
+            if ($loaded.MinKB)   { $script:Config.MinKB   = [int]$loaded.MinKB }
             if ($loaded.MaxKeep) { $script:Config.MaxKeep = [int]$loaded.MaxKeep }
             if ($null -ne $loaded.AutoStartBackup)    { $script:Config.AutoStartBackup    = [bool]$loaded.AutoStartBackup }
             if ($null -ne $loaded.LaunchWithGame)     { $script:Config.LaunchWithGame     = [bool]$loaded.LaunchWithGame }
             if ($null -ne $loaded.CloseAfterGame)     { $script:Config.CloseAfterGame     = [bool]$loaded.CloseAfterGame }
-            if ($null -ne $loaded.StartInTray)        { $script:Config.StartInTray        = [bool]$loaded.StartInTray }
-            if ($null -ne $loaded.NotifyOnAutoBackup) { $script:Config.NotifyOnAutoBackup = [bool]$loaded.NotifyOnAutoBackup }
-        }
-        catch { }
+            if ($null -ne $loaded.StartInTray)         { $script:Config.StartInTray         = [bool]$loaded.StartInTray }
+            if ($null -ne $loaded.NotifyOnAutoBackup)  { $script:Config.NotifyOnAutoBackup  = [bool]$loaded.NotifyOnAutoBackup }
+            if ($null -ne $loaded.PermanentHealthBars) { $script:Config.PermanentHealthBars = [bool]$loaded.PermanentHealthBars }
+            if ($loaded.HealthBarKey -and $script:HealthBarKeyMap.ContainsKey($loaded.HealthBarKey)) { $script:Config.HealthBarKey = $loaded.HealthBarKey }
+        } catch { }
     }
     if (-not $script:Config.GameExePath) { $script:Config.GameExePath = Find-GameExe }
     $script:Config.LaunchWithGame = (Test-Path -LiteralPath $script:StartupVbsPath)
 }
 
 function Save-Config {
-    try {
-        $script:Config | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath $script:ConfigPath -Encoding UTF8
-    }
-    catch { }
+    try { $script:Config | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath $script:ConfigPath -Encoding UTF8 } catch { }
 }
 
 Load-Config
@@ -158,11 +490,15 @@ $script:LastWrites      = @{}
 $script:Watching        = $false
 $script:GameWasRunning  = $false
 $script:GameClosedSince = $null
+$script:CurrentPage     = "Saves"
+$script:HistoryCount    = 0
+$script:MapsCount       = 0
+$script:BinCount        = 0
+$script:PendingUpdate   = $null
 
-# --- Activation / Désactivation de la veille au démarrage du jeu ---
+# --- Windows Startup Watcher ---
 function Set-LaunchWithGame {
     param([bool]$Enable)
-
     if ($Enable) {
         $vbs = "Set shell = CreateObject(`"WScript.Shell`")`r`n" +
                "shell.Run `"powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"`"$($script:WatcherScript)`"`"`", 0, False`r`n"
@@ -177,41 +513,29 @@ function Set-LaunchWithGame {
         }
         $script:Config.LaunchWithGame = $true
         Save-Config
-        Write-Log "Veille activée : l'outil s'ouvrira automatiquement dès que They Are Billions démarre."
-    }
-    else {
-        if (Test-Path -LiteralPath $script:StartupVbsPath) {
-            Remove-Item -LiteralPath $script:StartupVbsPath -Force -ErrorAction SilentlyContinue
-        }
+    } else {
+        if (Test-Path -LiteralPath $script:StartupVbsPath) { Remove-Item -LiteralPath $script:StartupVbsPath -Force -ErrorAction SilentlyContinue }
         $procs = Get-CimInstance Win32_Process -Filter "Name='powershell.exe' OR Name='pwsh.exe'" -ErrorAction SilentlyContinue |
                  Where-Object { $_.CommandLine -like "*TAB_GameWatcher.ps1*" }
-        foreach ($p in $procs) {
-            Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
-        }
+        foreach ($p in $procs) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
         $script:Config.LaunchWithGame = $false
         Save-Config
-        Write-Log "Veille désactivée."
     }
 }
 
-# --- Test d'intégrité ZIP adapté aux sauvegardes TAB (ZIP chiffré) ---
+# --- ZIP Integrity Check (TAB encrypted ZIP compatible) ---
 function Test-TabArchive {
     param([string]$FilePath)
-
     $result = [PSCustomObject]@{ Valid = $false; Entries = @(); ErrorMsg = "" }
-    if (-not (Test-Path -LiteralPath $FilePath)) { $result.ErrorMsg = "Fichier introuvable"; return $result }
+    if (-not (Test-Path -LiteralPath $FilePath)) { $result.ErrorMsg = "Missing"; return $result }
 
     try {
         $fs = [System.IO.File]::OpenRead($FilePath)
         $sig = New-Object byte[] 4
         $read = $fs.Read($sig, 0, 4)
         $fs.Close()
-        if ($read -lt 4 -or $sig[0] -ne 0x50 -or $sig[1] -ne 0x4B) {
-            $result.ErrorMsg = "En-tête ZIP invalide"
-            return $result
-        }
-    }
-    catch { $result.ErrorMsg = $_.Exception.Message; return $result }
+        if ($read -lt 4 -or $sig[0] -ne 0x50 -or $sig[1] -ne 0x4B) { $result.ErrorMsg = "Invalid ZIP header"; return $result }
+    } catch { $result.ErrorMsg = $_.Exception.Message; return $result }
 
     $zip = $null
     try {
@@ -219,11 +543,9 @@ function Test-TabArchive {
         $entryNames = @()
         foreach ($entry in $zip.Entries) { $entryNames += $entry.Name }
         $result.Entries = $entryNames
-        if ($entryNames.Count -gt 0) { $result.Valid = $true } else { $result.ErrorMsg = "Archive vide" }
-    }
-    catch { $result.Valid = $false; $result.ErrorMsg = $_.Exception.Message }
+        if ($entryNames.Count -gt 0) { $result.Valid = $true } else { $result.ErrorMsg = "Empty archive" }
+    } catch { $result.Valid = $false; $result.ErrorMsg = $_.Exception.Message }
     finally { if ($zip) { $zip.Dispose() } }
-
     return $result
 }
 
@@ -235,9 +557,12 @@ function Get-ProfileNameFromFile {
     return $base
 }
 
-# --- Boîte de dialogue WPF pour saisir une note sur un backup ---
+# --- Note Dialog ---
 function Show-NoteDialog {
-    param([string]$CurrentNote = "", [string]$TitleText = "Note du backup")
+    param([string]$CurrentNote = "", [string]$TitleText = "Backup Note")
+    $promptLbl = if ($script:Config.Language -eq "FR") { "Étiquette / Note (ex : Jour 48 - Avant vague 4) :" } else { "Label / Note (e.g. Day 48 - Before Wave 4):" }
+    $cancelLbl = if ($script:Config.Language -eq "FR") { "Annuler" } else { "Cancel" }
+    $okLbl     = if ($script:Config.Language -eq "FR") { "Enregistrer" } else { "Save" }
 
     [xml]$dlgXaml = @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
@@ -246,11 +571,11 @@ function Show-NoteDialog {
         WindowStartupLocation="CenterOwner" ResizeMode="NoResize"
         Background="#141821" Foreground="#E6EDF3" FontFamily="Segoe UI">
     <StackPanel Margin="18">
-        <TextBlock Text="Étiquette / Note (ex : Jour 48 - Avant vague 4) :" FontSize="12.5" Foreground="#B8C4D8" Margin="0,0,0,8"/>
+        <TextBlock Text="$promptLbl" FontSize="12.5" Foreground="#B8C4D8" Margin="0,0,0,8"/>
         <TextBox x:Name="TxtNoteInput" Padding="8,7" Background="#0F1117" Foreground="#FFFFFF" BorderBrush="#30363D" FontSize="13"/>
         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
-            <Button x:Name="BtnCancel" Content="Annuler" Width="85" Height="32" Background="#212636" Foreground="#FFFFFF" BorderThickness="0" Margin="0,0,8,0" Cursor="Hand"/>
-            <Button x:Name="BtnOk" Content="Enregistrer" Width="105" Height="32" Background="#238636" Foreground="#FFFFFF" FontWeight="SemiBold" BorderThickness="0" Cursor="Hand"/>
+            <Button x:Name="BtnCancel" Content="$cancelLbl" Width="85" Height="32" Background="#212636" Foreground="#FFFFFF" BorderThickness="0" Margin="0,0,8,0" Cursor="Hand"/>
+            <Button x:Name="BtnOk" Content="$okLbl" Width="105" Height="32" Background="#238636" Foreground="#FFFFFF" FontWeight="SemiBold" BorderThickness="0" Cursor="Hand"/>
         </StackPanel>
     </StackPanel>
 </Window>
@@ -259,9 +584,7 @@ function Show-NoteDialog {
     $dlg = [Windows.Markup.XamlReader]::Load($r)
     $dlg.Owner = $window
     $tb = $dlg.FindName("TxtNoteInput")
-    $tb.Text = $CurrentNote
-    $tb.SelectAll()
-    $tb.Focus()
+    $tb.Text = $CurrentNote; $tb.SelectAll(); $tb.Focus()
 
     $script:DialogResultText = $null
     $dlg.FindName("BtnOk").Add_Click({ $script:DialogResultText = $tb.Text.Trim(); $dlg.DialogResult = $true; $dlg.Close() })
@@ -272,20 +595,145 @@ function Show-NoteDialog {
 }
 
 # ==============================================================================
-# INTERFACE XAML (WPF DARK THEME)
+# GITHUB AUTO-UPDATER (WITH BADGE + WATCHER RESTART)
+# ==============================================================================
+function Check-GitHubUpdate {
+    param([switch]$Silent)
+
+    $apiUrl = "https://api.github.com/repos/$($script:GitHubRepo)/releases/latest"
+    if (-not $Silent) { Write-Log (T "UpdateChecking") }
+
+    try {
+        $headers = @{ "User-Agent" = "TAB-SaveManager/$($script:AppVersion)" }
+        $release = Invoke-RestMethod -Uri $apiUrl -Headers $headers -TimeoutSec 8 -ErrorAction Stop
+
+        $tagRaw    = [string]$release.tag_name
+        $latestStr = $tagRaw -replace '^[vV]', ''
+        $vLatest   = [version]$latestStr
+        $vCurrent  = [version]$script:AppVersion
+
+        if ($vLatest -gt $vCurrent) {
+            $zipAsset = $release.assets | Where-Object { $_.name -like "*.zip" } | Select-Object -First 1
+            $dlUrl = if ($zipAsset) { $zipAsset.browser_download_url } else { $release.zipball_url }
+
+            $script:PendingUpdate = [PSCustomObject]@{ Version = $latestStr; Url = $dlUrl }
+            $BtnUpdateBadge.Content    = (T "BadgeUpdateFmt") -f $latestStr
+            $BtnUpdateBadge.Visibility = "Visible"
+
+            Write-Log "GitHub: v$latestStr available (current: v$($script:AppVersion))."
+            $msg = (T "UpdateAvailMsg") -f $latestStr, $script:AppVersion
+            $ans = [System.Windows.MessageBox]::Show($msg, (T "UpdateAvailTitle"), "YesNo", "Information")
+            if ($ans -eq "Yes" -and $dlUrl) {
+                Invoke-ApplyUpdate -DownloadUrl $dlUrl -NewVersion $latestStr
+            }
+        } else {
+            $BtnUpdateBadge.Visibility = "Collapsed"
+            if (-not $Silent) {
+                Write-Log (T "UpdateUpToDate")
+                [System.Windows.MessageBox]::Show((T "UpdateUpToDate"), "GitHub", "OK", "Information") | Out-Null
+            }
+        }
+    }
+    catch {
+        if (-not $Silent) {
+            $errMsg = (T "UpdateErr") -f $_.Exception.Message
+            Write-Log $errMsg
+            [System.Windows.MessageBox]::Show($errMsg, "GitHub", "OK", "Warning") | Out-Null
+        }
+    }
+}
+
+function Invoke-ApplyUpdate {
+    param([string]$DownloadUrl, [string]$NewVersion)
+
+    try {
+        $tempDir  = Join-Path ([System.IO.Path]::GetTempPath()) "TAB_SaveManager_Update_$NewVersion"
+        if (Test-Path -LiteralPath $tempDir) { Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue }
+        New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
+
+        $zipPath = Join-Path $tempDir "update.zip"
+        $extDir  = Join-Path $tempDir "extracted"
+        Write-Log "Downloading v$NewVersion..."
+        Invoke-WebRequest -Uri $DownloadUrl -OutFile $zipPath -Headers @{ "User-Agent" = "TAB-SaveManager" } -UseBasicParsing -ErrorAction Stop
+
+        [System.IO.Compression.ZipFile]::ExtractToDirectory($zipPath, $extDir)
+        $mainFile = Get-ChildItem -LiteralPath $extDir -Filter "TAB_SaveManager.ps1" -Recurse -File | Select-Object -First 1
+        if (-not $mainFile) {
+            [System.Windows.MessageBox]::Show("TAB_SaveManager.ps1 not found in the downloaded archive.", "Update Error", "OK", "Error") | Out-Null
+            return
+        }
+        $srcDir = Split-Path -Path $mainFile.FullName -Parent
+
+        $updaterPs1   = Join-Path $tempDir "apply_update.ps1"
+        $appDir       = $PSScriptRoot
+        $launcher     = Join-Path $appDir "Lancer_TAB_SaveManager.vbs"
+        $startupVbs   = $script:StartupVbsPath
+        $restartWatch = if (Test-Path -LiteralPath $startupVbs) { "`$true" } else { "`$false" }
+
+        $updaterCode = @"
+Start-Sleep -Seconds 2
+# Stop watcher if running so TAB_GameWatcher.ps1 can be updated cleanly
+`$wProcs = Get-CimInstance Win32_Process -Filter "Name='powershell.exe' OR Name='pwsh.exe'" -ErrorAction SilentlyContinue |
+           Where-Object { `$_.CommandLine -like "*TAB_GameWatcher.ps1*" }
+foreach (`$p in `$wProcs) { Stop-Process -Id `$p.ProcessId -Force -ErrorAction SilentlyContinue }
+
+`$filesToUpdate = @("TAB_SaveManager.ps1", "Lancer_TAB_SaveManager.vbs", "TAB_GameWatcher.ps1", "tab_zombie.ico", "tab_theme_bg.png", "README.md", "LICENSE")
+foreach (`$f in `$filesToUpdate) {
+    `$src = Join-Path "$srcDir" `$f
+    if (Test-Path -LiteralPath `$src) {
+        Copy-Item -LiteralPath `$src -Destination (Join-Path "$appDir" `$f) -Force -ErrorAction SilentlyContinue
+    }
+}
+if ($restartWatch -and (Test-Path -LiteralPath "$startupVbs")) {
+    Start-Process -FilePath "wscript.exe" -ArgumentList '""$startupVbs""' -WindowStyle Hidden
+}
+if (Test-Path -LiteralPath "$launcher") {
+    Start-Process -FilePath "wscript.exe" -ArgumentList '""$launcher""' -WindowStyle Hidden
+}
+Start-Sleep -Seconds 2
+Remove-Item -LiteralPath "$tempDir" -Recurse -Force -ErrorAction SilentlyContinue
+"@
+        Set-Content -LiteralPath $updaterPs1 -Value $updaterCode -Encoding UTF8
+        Start-Process -FilePath "powershell.exe" -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$updaterPs1`"" -WindowStyle Hidden
+
+        $script:ForceExit = $true
+        $window.Close()
+    }
+    catch {
+        Write-Log "Update failed: $($_.Exception.Message)"
+        [System.Windows.MessageBox]::Show("Update failed: $($_.Exception.Message)", "Error", "OK", "Error") | Out-Null
+    }
+}
+
+# ==============================================================================
+# XAML LOAD
 # ==============================================================================
 [xml]$xaml = @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="They Are Billions — Save Manager"
-        Height="790" Width="1180" MinHeight="690" MinWidth="1040"
+        Height="800" Width="1200" MinHeight="690" MinWidth="1050"
         WindowStartupLocation="CenterScreen"
-        Background="#0F1117" Foreground="#E6EDF3" FontFamily="Segoe UI">
+        Background="{DynamicResource BgMainBrush}" Foreground="{DynamicResource TextPrimaryBrush}" FontFamily="Segoe UI">
 
     <Window.Resources>
+        <SolidColorBrush x:Key="BgMainBrush" Color="#0F1117"/>
+        <SolidColorBrush x:Key="BgSidebarBrush" Color="#141821"/>
+        <SolidColorBrush x:Key="BgPanelBrush" Color="#161B26"/>
+        <SolidColorBrush x:Key="BgGuideBrush" Color="#161D2B"/>
+        <SolidColorBrush x:Key="BgRowAltBrush" Color="#1A202E"/>
+        <SolidColorBrush x:Key="BgHeaderBrush" Color="#1F2636"/>
+        <SolidColorBrush x:Key="BorderMainBrush" Color="#232A3A"/>
+        <SolidColorBrush x:Key="BorderGuideBrush" Color="#26344F"/>
+        <SolidColorBrush x:Key="TextPrimaryBrush" Color="#E6EDF3"/>
+        <SolidColorBrush x:Key="TextTitleBrush" Color="#FFFFFF"/>
+        <SolidColorBrush x:Key="TextMutedBrush" Color="#9EA7B8"/>
+        <SolidColorBrush x:Key="BtnDefaultBrush" Color="#212636"/>
+        <FontFamily x:Key="TitleFontFamily">Segoe UI</FontFamily>
+
         <Style x:Key="NavBtn" TargetType="Button">
             <Setter Property="Background" Value="Transparent"/>
-            <Setter Property="Foreground" Value="#9EA7B8"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextMutedBrush}"/>
             <Setter Property="FontSize" Value="13.5"/>
             <Setter Property="FontWeight" Value="SemiBold"/>
             <Setter Property="Height" Value="42"/>
@@ -301,8 +749,8 @@ function Show-NoteDialog {
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="bd" Property="Background" Value="#1E2433"/>
-                                <Setter Property="Foreground" Value="#FFFFFF"/>
+                                <Setter TargetName="bd" Property="Background" Value="{DynamicResource BgHeaderBrush}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource TextTitleBrush}"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -311,7 +759,7 @@ function Show-NoteDialog {
         </Style>
 
         <Style x:Key="ActionBtn" TargetType="Button">
-            <Setter Property="Background" Value="#212636"/>
+            <Setter Property="Background" Value="{DynamicResource BtnDefaultBrush}"/>
             <Setter Property="Foreground" Value="#FFFFFF"/>
             <Setter Property="FontSize" Value="12.5"/>
             <Setter Property="FontWeight" Value="SemiBold"/>
@@ -325,12 +773,8 @@ function Show-NoteDialog {
                             <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center"/>
                         </Border>
                         <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="bd" Property="Opacity" Value="0.88"/>
-                            </Trigger>
-                            <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="bd" Property="Opacity" Value="0.75"/>
-                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="bd" Property="Opacity" Value="0.88"/></Trigger>
+                            <Trigger Property="IsPressed" Value="True"><Setter TargetName="bd" Property="Opacity" Value="0.75"/></Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
@@ -338,9 +782,9 @@ function Show-NoteDialog {
         </Style>
 
         <Style x:Key="CardBtn" TargetType="Button">
-            <Setter Property="Background" Value="#1B2232"/>
+            <Setter Property="Background" Value="{DynamicResource BgPanelBrush}"/>
             <Setter Property="Foreground" Value="#FFFFFF"/>
-            <Setter Property="BorderBrush" Value="#2C364D"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderMainBrush}"/>
             <Setter Property="BorderThickness" Value="1"/>
             <Setter Property="Padding" Value="12,9"/>
             <Setter Property="HorizontalContentAlignment" Value="Left"/>
@@ -352,12 +796,8 @@ function Show-NoteDialog {
                             <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"/>
                         </Border>
                         <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="bd" Property="Opacity" Value="0.90"/>
-                            </Trigger>
-                            <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="bd" Property="Opacity" Value="0.78"/>
-                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="bd" Property="Opacity" Value="0.90"/></Trigger>
+                            <Trigger Property="IsPressed" Value="True"><Setter TargetName="bd" Property="Opacity" Value="0.78"/></Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
@@ -365,14 +805,14 @@ function Show-NoteDialog {
         </Style>
 
         <Style TargetType="DataGrid">
-            <Setter Property="Background" Value="#161B26"/>
-            <Setter Property="Foreground" Value="#E6EDF3"/>
-            <Setter Property="BorderBrush" Value="#262E3F"/>
+            <Setter Property="Background" Value="{DynamicResource BgPanelBrush}"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderMainBrush}"/>
             <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="RowBackground" Value="#161B26"/>
-            <Setter Property="AlternatingRowBackground" Value="#1A202E"/>
+            <Setter Property="RowBackground" Value="{DynamicResource BgPanelBrush}"/>
+            <Setter Property="AlternatingRowBackground" Value="{DynamicResource BgRowAltBrush}"/>
             <Setter Property="GridLinesVisibility" Value="Horizontal"/>
-            <Setter Property="HorizontalGridLinesBrush" Value="#232A3A"/>
+            <Setter Property="HorizontalGridLinesBrush" Value="{DynamicResource BorderMainBrush}"/>
             <Setter Property="HeadersVisibility" Value="Column"/>
             <Setter Property="RowHeight" Value="34"/>
             <Setter Property="CanUserAddRows" Value="False"/>
@@ -382,12 +822,12 @@ function Show-NoteDialog {
         </Style>
 
         <Style TargetType="DataGridColumnHeader">
-            <Setter Property="Background" Value="#1F2636"/>
-            <Setter Property="Foreground" Value="#9EA7B8"/>
+            <Setter Property="Background" Value="{DynamicResource BgHeaderBrush}"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextMutedBrush}"/>
             <Setter Property="FontWeight" Value="SemiBold"/>
             <Setter Property="FontSize" Value="12"/>
             <Setter Property="Padding" Value="10,8"/>
-            <Setter Property="BorderBrush" Value="#262E3F"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderMainBrush}"/>
             <Setter Property="BorderThickness" Value="0,0,1,1"/>
         </Style>
 
@@ -414,73 +854,72 @@ function Show-NoteDialog {
 
     <Grid>
         <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="245"/>
+            <ColumnDefinition Width="250"/>
             <ColumnDefinition Width="*"/>
         </Grid.ColumnDefinitions>
 
-        <!-- ==================== BARRE LATÉRALE ==================== -->
-        <Border Grid.Column="0" Background="#141821" BorderBrush="#232A3A" BorderThickness="0,0,1,0">
+        <!-- ==================== SIDEBAR ==================== -->
+        <Border Grid.Column="0" Background="{DynamicResource BgSidebarBrush}" BorderBrush="{DynamicResource BorderMainBrush}" BorderThickness="0,0,1,0">
             <DockPanel LastChildFill="True">
                 <StackPanel DockPanel.Dock="Top" Margin="16,18,16,14">
-                    <TextBlock Text="THEY ARE BILLIONS" FontSize="15" FontWeight="Bold" Foreground="#FFFFFF"/>
-                    <TextBlock Text="Save Manager" FontSize="11.5" Foreground="#7D8590" Margin="0,2,0,0"/>
+                    <TextBlock Text="THEY ARE BILLIONS" FontFamily="{DynamicResource TitleFontFamily}" FontSize="15.5" FontWeight="Bold" Foreground="{DynamicResource TextTitleBrush}"/>
+                    <TextBlock x:Name="TxtSubtitle" Text="Save Manager" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" Margin="0,2,0,0"/>
                 </StackPanel>
 
-                <!-- Indicateurs + Bouton Arrêt d'urgence en bas de la sidebar -->
                 <StackPanel DockPanel.Dock="Bottom" Margin="12">
-                    <Button x:Name="BtnKillGame" Content="Arrêt d'urgence (Kill jeu)" Style="{StaticResource ActionBtn}" Background="#A82424" Margin="0,0,0,10" Padding="10,9"
-                            ToolTip="Ferme instantanément TheyAreBillions.exe sans sauvegarder (avant une défaite)"/>
+                    <Button x:Name="BtnKillGame" Content="Emergency Kill (Game)" Style="{StaticResource ActionBtn}" Background="#A82424" Margin="0,0,0,10" Padding="10,9"/>
 
-                    <Border Padding="11" Background="#1A202E" CornerRadius="8" BorderBrush="#262E3F" BorderThickness="1" Margin="0,0,0,8">
+                    <Border Padding="11" Background="{DynamicResource BgRowAltBrush}" CornerRadius="8" BorderBrush="{DynamicResource BorderMainBrush}" BorderThickness="1" Margin="0,0,0,8">
                         <StackPanel>
-                            <TextBlock Text="AUTO-BACKUP EN JEU" FontSize="10" FontWeight="Bold" Foreground="#7D8590"/>
-                            <TextBlock x:Name="TxtSidebarWatch" Text="Arrêté" FontSize="12" FontWeight="SemiBold" Foreground="#8B949E" Margin="0,3,0,0"/>
+                            <TextBlock x:Name="LblAutoBackupSide" Text="IN-GAME AUTO-BACKUP" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource TextMutedBrush}"/>
+                            <TextBlock x:Name="TxtSidebarWatch" Text="Stopped" FontSize="12" FontWeight="SemiBold" Foreground="#8B949E" Margin="0,3,0,0"/>
                         </StackPanel>
                     </Border>
-                    <Border Padding="11" Background="#1A202E" CornerRadius="8" BorderBrush="#262E3F" BorderThickness="1">
+                    <Border Padding="11" Background="{DynamicResource BgRowAltBrush}" CornerRadius="8" BorderBrush="{DynamicResource BorderMainBrush}" BorderThickness="1">
                         <StackPanel>
-                            <TextBlock Text="ÉTAT DU JEU (EN DIRECT)" FontSize="10" FontWeight="Bold" Foreground="#7D8590"/>
-                            <TextBlock x:Name="TxtGameStatus" Text="Vérification..." FontSize="12" FontWeight="SemiBold" Foreground="#56D364" Margin="0,3,0,0" TextWrapping="Wrap"/>
+                            <TextBlock x:Name="LblGameStatusSide" Text="GAME STATUS (LIVE)" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource TextMutedBrush}"/>
+                            <TextBlock x:Name="TxtGameStatus" Text="..." FontSize="12" FontWeight="SemiBold" Foreground="#56D364" Margin="0,3,0,0" TextWrapping="Wrap"/>
                         </StackPanel>
                     </Border>
                 </StackPanel>
 
-                <!-- Navigation -->
                 <StackPanel Margin="0,4,0,0">
-                    <Button x:Name="NavSaves" Content="  Mes Sauvegardes" Style="{StaticResource NavBtn}" Background="#1F3A68" Foreground="#FFFFFF"/>
-                    <Button x:Name="NavHistory" Content="  Auto-Backup &amp; Historique (0)" Style="{StaticResource NavBtn}"/>
-                    <Button x:Name="NavBin" Content="  Corbeille (0)" Style="{StaticResource NavBtn}"/>
-                    <Separator Background="#232A3A" Margin="14,10"/>
-                    <Button x:Name="NavSettings" Content="  Paramètres" Style="{StaticResource NavBtn}"/>
+                    <Button x:Name="NavSaves" Content="  My Saves" Style="{StaticResource NavBtn}" Background="#1F3A68" Foreground="#FFFFFF"/>
+                    <Button x:Name="NavHistory" Content="  Auto-Backup &amp; History (0)" Style="{StaticResource NavBtn}"/>
+                    <Button x:Name="NavMaps" Content="  Custom Maps (0)" Style="{StaticResource NavBtn}"/>
+                    <Button x:Name="NavBin" Content="  Recycle Bin (0)" Style="{StaticResource NavBtn}"/>
+                    <Separator Background="{DynamicResource BorderMainBrush}" Margin="14,10"/>
+                    <Button x:Name="NavSettings" Content="  Settings" Style="{StaticResource NavBtn}"/>
                 </StackPanel>
             </DockPanel>
         </Border>
 
-        <!-- ==================== CONTENU PRINCIPAL ==================== -->
-        <Grid Grid.Column="1">
+        <!-- ==================== MAIN CONTENT ==================== -->
+        <Grid x:Name="MainContentGrid" Grid.Column="1" Background="{DynamicResource BgMainBrush}">
             <Grid.RowDefinitions>
                 <RowDefinition Height="64"/>
                 <RowDefinition Height="*"/>
                 <RowDefinition Height="112"/>
             </Grid.RowDefinitions>
 
-            <!-- Bandeau supérieur -->
-            <Border Grid.Row="0" Background="#141821" BorderBrush="#232A3A" BorderThickness="0,0,0,1" Padding="18,0">
+            <!-- Top Bar -->
+            <Border Grid.Row="0" Background="{DynamicResource BgSidebarBrush}" BorderBrush="{DynamicResource BorderMainBrush}" BorderThickness="0,0,0,1" Padding="18,0">
                 <DockPanel VerticalAlignment="Center">
                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                        <Button x:Name="BtnLaunchGame" Content="Lancer le jeu" Style="{StaticResource ActionBtn}" Background="#238636" Margin="0,0,8,0"/>
-                        <Button x:Name="BtnHideToTray" Content="Réduire (Tray)" Style="{StaticResource ActionBtn}" Margin="0,0,8,0" ToolTip="Masque la fenêtre dans la zone de notification près de l'horloge"/>
-                        <Button x:Name="BtnOpenDir" Content="Ouvrir Saves" Style="{StaticResource ActionBtn}" Margin="0,0,8,0"/>
-                        <Button x:Name="BtnRefresh" Content="Actualiser" Style="{StaticResource ActionBtn}" Background="#2F81F7"/>
+                        <Button x:Name="BtnUpdateBadge" Content="Update Available!" Style="{StaticResource ActionBtn}" Background="#D29922" Margin="0,0,8,0" Visibility="Collapsed"/>
+                        <Button x:Name="BtnLaunchGame" Content="Launch Game" Style="{StaticResource ActionBtn}" Background="#238636" Margin="0,0,8,0"/>
+                        <Button x:Name="BtnHideToTray" Content="Minimize (Tray)" Style="{StaticResource ActionBtn}" Margin="0,0,8,0"/>
+                        <Button x:Name="BtnOpenDir" Content="Open Saves" Style="{StaticResource ActionBtn}" Margin="0,0,8,0"/>
+                        <Button x:Name="BtnRefresh" Content="Refresh" Style="{StaticResource ActionBtn}" Background="#2F81F7"/>
                     </StackPanel>
                     <StackPanel VerticalAlignment="Center">
-                        <TextBlock x:Name="TxtPageTitle" Text="Mes Sauvegardes" FontSize="16" FontWeight="Bold" Foreground="#FFFFFF"/>
-                        <TextBlock x:Name="TxtSavesPath" Text="Dossier : ..." FontSize="11.5" Foreground="#8B949E" TextTrimming="CharacterEllipsis"/>
+                        <TextBlock x:Name="TxtPageTitle" Text="My Saves" FontFamily="{DynamicResource TitleFontFamily}" FontSize="16.5" FontWeight="Bold" Foreground="{DynamicResource TextTitleBrush}"/>
+                        <TextBlock x:Name="TxtSavesPath" Text="..." FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" TextTrimming="CharacterEllipsis"/>
                     </StackPanel>
                 </DockPanel>
             </Border>
 
-            <!-- ========== PAGE 1 : SAUVEGARDES ========== -->
+            <!-- ========== PAGE 1 : SAVES ========== -->
             <Grid x:Name="PageSaves" Grid.Row="1" Margin="18,14,18,10" Visibility="Visible">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto"/>
@@ -488,27 +927,21 @@ function Show-NoteDialog {
                     <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
 
-                <Border Grid.Row="0" Background="#161D2B" BorderBrush="#26344F" BorderThickness="1" CornerRadius="8" Padding="12,9" Margin="0,0,0,10">
-                    <TextBlock TextWrapping="Wrap" FontSize="12" Foreground="#B8C4D8">
-                        <Run FontWeight="Bold" Foreground="#58A6FF" Text="Tu viens de perdre une partie ? "/>
-                        <Run Text="1) Ferme le jeu (ou utilise "/>
-                        <Run FontWeight="Bold" Foreground="#F85149" Text="Arrêt d'urgence"/>
-                        <Run Text=" avant la fin).  2) Clique sur ta partie.  3) Clique sur "/>
-                        <Run FontWeight="Bold" Foreground="#F0A830" Text="Annuler ma défaite"/>
-                        <Run Text=" ou restaure un point précis dans "/>
-                        <Run FontWeight="Bold" Foreground="#56D364" Text="Auto-Backup &amp; Historique"/>
-                        <Run Text="."/>
+                <Border Grid.Row="0" Background="{DynamicResource BgGuideBrush}" BorderBrush="{DynamicResource BorderGuideBrush}" BorderThickness="1" CornerRadius="8" Padding="12,9" Margin="0,0,0,10">
+                    <TextBlock TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource TextPrimaryBrush}">
+                        <Run x:Name="RunSavesGuideBold" FontWeight="Bold" Foreground="#E3B341" Text="Just lost a mission? "/>
+                        <Run x:Name="RunSavesGuideText" Text="..."/>
                     </TextBlock>
                 </Border>
 
                 <DataGrid x:Name="DgSaves" Grid.Row="1" IsReadOnly="True">
                     <DataGrid.Columns>
-                        <DataGridTextColumn Header="Fichier" Binding="{Binding Name}" Width="210"/>
-                        <DataGridTextColumn Header="Taille" Binding="{Binding SizeText}" Width="80"/>
-                        <DataGridTextColumn Header="Modifié le" Binding="{Binding DateText}" Width="125"/>
-                        <DataGridTextColumn Header="Paire .zxcheck" Binding="{Binding CheckText}" Width="110"/>
-                        <DataGridTextColumn Header="Archive ZIP" Binding="{Binding ZipText}" Width="130"/>
-                        <DataGridTextColumn Header="Diagnostic" Binding="{Binding DiagText}" Width="*">
+                        <DataGridTextColumn x:Name="ColSavesFile" Header="File" Binding="{Binding Name}" Width="210"/>
+                        <DataGridTextColumn x:Name="ColSavesSize" Header="Size" Binding="{Binding SizeText}" Width="80"/>
+                        <DataGridTextColumn x:Name="ColSavesDate" Header="Modified" Binding="{Binding DateText}" Width="125"/>
+                        <DataGridTextColumn x:Name="ColSavesCheck" Header=".zxcheck Pair" Binding="{Binding CheckText}" Width="110"/>
+                        <DataGridTextColumn x:Name="ColSavesZip" Header="ZIP Archive" Binding="{Binding ZipText}" Width="130"/>
+                        <DataGridTextColumn x:Name="ColSavesDiag" Header="Status" Binding="{Binding DiagText}" Width="*">
                             <DataGridTextColumn.ElementStyle>
                                 <Style TargetType="TextBlock">
                                     <Setter Property="Foreground" Value="{Binding StatusColor}"/>
@@ -522,35 +955,35 @@ function Show-NoteDialog {
                 <UniformGrid Grid.Row="2" Columns="4" Margin="0,12,0,0">
                     <Button x:Name="BtnRestoreBackup" Style="{StaticResource CardBtn}" Background="#3D2B10" BorderBrush="#B07419" Margin="0,0,8,0">
                         <StackPanel>
-                            <TextBlock Text="Annuler ma défaite" FontSize="13" FontWeight="Bold" Foreground="#F2B84B"/>
-                            <TextBlock Text="Charge la sauvegarde auto (_Backup) faite avant de perdre." FontSize="11" Foreground="#D2C5B0" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                            <TextBlock x:Name="TxtCardUndoTitle" Text="Undo Defeat" FontFamily="{DynamicResource TitleFontFamily}" FontSize="13" FontWeight="Bold" Foreground="#F2B84B"/>
+                            <TextBlock x:Name="TxtCardUndoDesc" Text="..." FontSize="11" Foreground="#D2C5B0" TextWrapping="Wrap" Margin="0,3,0,0"/>
                         </StackPanel>
                     </Button>
 
                     <Button x:Name="BtnManualBackup" Style="{StaticResource CardBtn}" Background="#132E1C" BorderBrush="#238636" Margin="0,0,8,0">
                         <StackPanel>
-                            <TextBlock Text="Sauvegarder maintenant" FontSize="13" FontWeight="Bold" Foreground="#56D364"/>
-                            <TextBlock Text="Crée un point de secours manuel (avec note) avant une vague." FontSize="11" Foreground="#B9D9C2" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                            <TextBlock x:Name="TxtCardManualTitle" Text="Backup Now" FontFamily="{DynamicResource TitleFontFamily}" FontSize="13" FontWeight="Bold" Foreground="#56D364"/>
+                            <TextBlock x:Name="TxtCardManualDesc" Text="..." FontSize="11" Foreground="#B9D9C2" TextWrapping="Wrap" Margin="0,3,0,0"/>
                         </StackPanel>
                     </Button>
 
                     <Button x:Name="BtnSyncBackup" Style="{StaticResource CardBtn}" Background="#13243D" BorderBrush="#1F6FEB" Margin="0,0,8,0">
                         <StackPanel>
-                            <TextBlock Text="Réparer le chargement" FontSize="13" FontWeight="Bold" Foreground="#58A6FF"/>
-                            <TextBlock Text="Recrée la paire _Backup si le jeu affiche une erreur." FontSize="11" Foreground="#B8CCE8" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                            <TextBlock x:Name="TxtCardRepairTitle" Text="Repair Loading" FontFamily="{DynamicResource TitleFontFamily}" FontSize="13" FontWeight="Bold" Foreground="#58A6FF"/>
+                            <TextBlock x:Name="TxtCardRepairDesc" Text="..." FontSize="11" Foreground="#B8CCE8" TextWrapping="Wrap" Margin="0,3,0,0"/>
                         </StackPanel>
                     </Button>
 
                     <Button x:Name="BtnRestoreCamp" Style="{StaticResource CardBtn}" Background="#24173D" BorderBrush="#6E40C9">
                         <StackPanel>
-                            <TextBlock Text="Plan B : Carte Campagne" FontSize="13" FontWeight="Bold" Foreground="#D2A8FF"/>
-                            <TextBlock Text="Revient sur la carte du monde avant la mission (~)." FontSize="11" Foreground="#CFC0E6" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                            <TextBlock x:Name="TxtCardPlanBTitle" Text="Plan B: Campaign Map" FontFamily="{DynamicResource TitleFontFamily}" FontSize="13" FontWeight="Bold" Foreground="#D2A8FF"/>
+                            <TextBlock x:Name="TxtCardPlanBDesc" Text="..." FontSize="11" Foreground="#CFC0E6" TextWrapping="Wrap" Margin="0,3,0,0"/>
                         </StackPanel>
                     </Button>
                 </UniformGrid>
             </Grid>
 
-            <!-- ========== PAGE 2 : AUTO-BACKUP & HISTORIQUE ========== -->
+            <!-- ========== PAGE 2 : AUTO-BACKUP & HISTORY ========== -->
             <Grid x:Name="PageHistory" Grid.Row="1" Margin="18,14,18,10" Visibility="Collapsed">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto"/>
@@ -558,30 +991,28 @@ function Show-NoteDialog {
                     <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
 
-                <Border Grid.Row="0" Background="#161D2B" BorderBrush="#26344F" BorderThickness="1" CornerRadius="8" Padding="14" Margin="0,0,0,12">
+                <Border Grid.Row="0" Background="{DynamicResource BgGuideBrush}" BorderBrush="{DynamicResource BorderGuideBrush}" BorderThickness="1" CornerRadius="8" Padding="14" Margin="0,0,0,12">
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
                         <StackPanel Grid.Column="0" Margin="0,0,16,0" VerticalAlignment="Center">
-                            <TextBlock Text="Sauvegarde automatique pendant que tu joues" FontSize="14" FontWeight="Bold" Foreground="#FFFFFF"/>
-                            <TextBlock TextWrapping="Wrap" FontSize="12" Foreground="#B8C4D8" Margin="0,4,0,4">
-                                Copie automatiquement ta mission dès que le jeu sauvegarde, sans jamais écraser avec un écran de défaite (~12 Ko).
-                            </TextBlock>
-                            <TextBlock x:Name="TxtHistorySummary" Text="Seuils actifs : 25 Ko min. | 15 backups max (réglable dans Paramètres)" FontSize="11.5" Foreground="#7D8590"/>
+                            <TextBlock x:Name="TxtHistHeaderTitle" Text="Automatic backup while playing" FontFamily="{DynamicResource TitleFontFamily}" FontSize="14" FontWeight="Bold" Foreground="{DynamicResource TextTitleBrush}"/>
+                            <TextBlock x:Name="TxtHistHeaderDesc" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,4,0,4" Text="..."/>
+                            <TextBlock x:Name="TxtHistorySummary" Text="..." FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}"/>
                         </StackPanel>
                         <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                            <Button x:Name="BtnToggleWatch" Content="Démarrer l'Auto-Backup" Style="{StaticResource ActionBtn}" Background="#238636" Padding="18,11" Width="215"/>
-                            <TextBlock x:Name="TxtWatchState" Text="État : Arrêté" HorizontalAlignment="Center" Margin="0,5,0,0" FontSize="11.5" FontWeight="Bold" Foreground="#8B949E"/>
+                            <Button x:Name="BtnToggleWatch" Content="Start Auto-Backup" Style="{StaticResource ActionBtn}" Background="#238636" Padding="18,11" Width="215"/>
+                            <TextBlock x:Name="TxtWatchState" Text="..." HorizontalAlignment="Center" Margin="0,5,0,0" FontSize="11.5" FontWeight="Bold" Foreground="{DynamicResource TextMutedBrush}"/>
                         </StackPanel>
                     </Grid>
                 </Border>
 
                 <DataGrid x:Name="DgHistory" Grid.Row="1" IsReadOnly="True">
                     <DataGrid.Columns>
-                        <DataGridTextColumn Header="Date &amp; Heure" Binding="{Binding DateText}" Width="135"/>
-                        <DataGridTextColumn Header="Type" Binding="{Binding TypeText}" Width="105">
+                        <DataGridTextColumn x:Name="ColHistDate" Header="Date &amp; Time" Binding="{Binding DateText}" Width="135"/>
+                        <DataGridTextColumn x:Name="ColHistType" Header="Type" Binding="{Binding TypeText}" Width="105">
                             <DataGridTextColumn.ElementStyle>
                                 <Style TargetType="TextBlock">
                                     <Setter Property="Foreground" Value="{Binding TypeColor}"/>
@@ -589,9 +1020,9 @@ function Show-NoteDialog {
                                 </Style>
                             </DataGridTextColumn.ElementStyle>
                         </DataGridTextColumn>
-                        <DataGridTextColumn Header="Sauvegarde (.zxsav)" Binding="{Binding FileName}" Width="190"/>
-                        <DataGridTextColumn Header="Taille" Binding="{Binding SizeText}" Width="75"/>
-                        <DataGridTextColumn Header="Note / Étiquette" Binding="{Binding NoteText}" Width="*">
+                        <DataGridTextColumn x:Name="ColHistFile" Header="Save (.zxsav)" Binding="{Binding FileName}" Width="190"/>
+                        <DataGridTextColumn x:Name="ColHistSize" Header="Size" Binding="{Binding SizeText}" Width="75"/>
+                        <DataGridTextColumn x:Name="ColHistNote" Header="Note / Label" Binding="{Binding NoteText}" Width="*">
                             <DataGridTextColumn.ElementStyle>
                                 <Style TargetType="TextBlock">
                                     <Setter Property="Foreground" Value="#F2CC60"/>
@@ -602,17 +1033,61 @@ function Show-NoteDialog {
                 </DataGrid>
 
                 <DockPanel Grid.Row="2" Margin="0,12,0,0">
-                    <Button x:Name="BtnOpenBackups" DockPanel.Dock="Right" Content="Ouvrir _Backups_TAB" Style="{StaticResource ActionBtn}"/>
+                    <Button x:Name="BtnOpenBackups" DockPanel.Dock="Right" Content="Open _Backups_TAB" Style="{StaticResource ActionBtn}"/>
                     <StackPanel Orientation="Horizontal">
-                        <Button x:Name="BtnRestoreHistory" Content="Restaurer (1 clic)" Style="{StaticResource ActionBtn}" Background="#238636" Padding="16,10" Margin="0,0,8,0"/>
-                        <Button x:Name="BtnEditNote" Content="Ajouter / Modifier note" Style="{StaticResource ActionBtn}" Background="#1F6FEB" Padding="14,10" Margin="0,0,8,0"/>
-                        <Button x:Name="BtnDeleteBackup" Content="Supprimer" Style="{StaticResource ActionBtn}" Background="#8B2626" Padding="14,10" Margin="0,0,8,0"/>
-                        <Button x:Name="BtnRefreshHistory" Content="Rafraîchir" Style="{StaticResource ActionBtn}" Padding="14,10"/>
+                        <Button x:Name="BtnRestoreHistory" Content="Restore (1-Click)" Style="{StaticResource ActionBtn}" Background="#238636" Padding="16,10" Margin="0,0,8,0"/>
+                        <Button x:Name="BtnEditNote" Content="Add / Edit Note" Style="{StaticResource ActionBtn}" Background="#1F6FEB" Padding="14,10" Margin="0,0,8,0"/>
+                        <Button x:Name="BtnDeleteBackup" Content="Delete" Style="{StaticResource ActionBtn}" Background="#8B2626" Padding="14,10" Margin="0,0,8,0"/>
+                        <Button x:Name="BtnRefreshHistory" Content="Refresh" Style="{StaticResource ActionBtn}" Padding="14,10"/>
                     </StackPanel>
                 </DockPanel>
             </Grid>
 
-            <!-- ========== PAGE 3 : CORBEILLE ========== -->
+            <!-- ========== PAGE 3 : CUSTOM MAPS (WORKSHOP & LOCAL) ========== -->
+            <Grid x:Name="PageMaps" Grid.Row="1" Margin="18,14,18,10" Visibility="Collapsed">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+
+                <Border Grid.Row="0" Background="{DynamicResource BgGuideBrush}" BorderBrush="{DynamicResource BorderGuideBrush}" BorderThickness="1" CornerRadius="8" Padding="14" Margin="0,0,0,12">
+                    <StackPanel>
+                        <DockPanel Margin="0,0,0,6">
+                            <Button x:Name="BtnOpenWorkshop" DockPanel.Dock="Right" Content="Browse Steam Workshop" Style="{StaticResource ActionBtn}" Background="#1F6FEB" Padding="12,5"/>
+                            <TextBlock x:Name="TxtMapsHeaderTitle" Text="Import Custom Maps (Steam Workshop &amp; Local)" FontFamily="{DynamicResource TitleFontFamily}" FontSize="14" FontWeight="Bold" Foreground="{DynamicResource TextTitleBrush}" VerticalAlignment="Center"/>
+                        </DockPanel>
+                        <TextBlock x:Name="TxtMapsHeaderDesc" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,0,10"
+                                   Text="Paste a Steam Workshop URL or Map ID (downloads automatically via SteamCMD into CustomLevels), or import a local .zip / .zxsav map file."/>
+                        <DockPanel>
+                            <Button x:Name="BtnImportLocalMap" DockPanel.Dock="Right" Content="Import Local (.zip / .zxsav)" Style="{StaticResource ActionBtn}" Margin="8,0,0,0"/>
+                            <Button x:Name="BtnDownloadWorkshop" DockPanel.Dock="Right" Content="Download from Workshop" Style="{StaticResource ActionBtn}" Background="#238636" Margin="8,0,0,0"/>
+                            <TextBox x:Name="TxtWorkshopUrl" Padding="8,7" Background="#0F1117" Foreground="#FFFFFF" BorderBrush="#30363D" FontSize="12.5"
+                                     ToolTip="https://steamcommunity.com/sharedfiles/filedetails/?id=1234567890"/>
+                        </DockPanel>
+                    </StackPanel>
+                </Border>
+
+                <DataGrid x:Name="DgMaps" Grid.Row="1" IsReadOnly="True">
+                    <DataGrid.Columns>
+                        <DataGridTextColumn x:Name="ColMapName" Header="Custom Map" Binding="{Binding Name}" Width="260"/>
+                        <DataGridTextColumn x:Name="ColMapSize" Header="Size" Binding="{Binding SizeText}" Width="85"/>
+                        <DataGridTextColumn x:Name="ColMapDate" Header="Modified" Binding="{Binding DateText}" Width="130"/>
+                        <DataGridTextColumn x:Name="ColMapCheck" Header=".zxcheck" Binding="{Binding CheckText}" Width="110"/>
+                        <DataGridTextColumn x:Name="ColMapPath" Header="Location" Binding="{Binding RelPath}" Width="*"/>
+                    </DataGrid.Columns>
+                </DataGrid>
+
+                <DockPanel Grid.Row="2" Margin="0,12,0,0">
+                    <Button x:Name="BtnOpenMapsDir" DockPanel.Dock="Right" Content="Open CustomLevels" Style="{StaticResource ActionBtn}"/>
+                    <StackPanel Orientation="Horizontal">
+                        <Button x:Name="BtnDeleteMap" Content="Delete Selected Map" Style="{StaticResource ActionBtn}" Background="#8B2626" Padding="14,10" Margin="0,0,8,0"/>
+                        <Button x:Name="BtnRefreshMaps" Content="Refresh" Style="{StaticResource ActionBtn}" Padding="14,10"/>
+                    </StackPanel>
+                </DockPanel>
+            </Grid>
+
+            <!-- ========== PAGE 4 : RECYCLE BIN ========== -->
             <Grid x:Name="PageBin" Grid.Row="1" Margin="18,14,18,10" Visibility="Collapsed">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto"/>
@@ -620,130 +1095,179 @@ function Show-NoteDialog {
                     <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
 
-                <Border Grid.Row="0" Background="#161D2B" BorderBrush="#26344F" BorderThickness="1" CornerRadius="8" Padding="12,10" Margin="0,0,0,12">
-                    <TextBlock TextWrapping="Wrap" FontSize="12" Foreground="#B8C4D8">
-                        <Run FontWeight="Bold" Foreground="#D2A8FF" Text="Récupération depuis la Corbeille Windows : "/>
-                        <Run Text="Si tu as supprimé une sauvegarde à la main, coche la paire (.zxsav + .zxcheck) ci-dessous puis clique sur Restaurer. Les fichiers originaux restent dans la corbeille par sécurité."/>
+                <Border Grid.Row="0" Background="{DynamicResource BgGuideBrush}" BorderBrush="{DynamicResource BorderGuideBrush}" BorderThickness="1" CornerRadius="8" Padding="12,10" Margin="0,0,0,12">
+                    <TextBlock TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource TextPrimaryBrush}">
+                        <Run x:Name="RunBinGuideBold" FontWeight="Bold" Foreground="#D2A8FF" Text="Windows Recycle Bin Recovery: "/>
+                        <Run x:Name="RunBinGuideText" Text="..."/>
                     </TextBlock>
                 </Border>
 
                 <DataGrid x:Name="DgBin" Grid.Row="1">
                     <DataGrid.Columns>
                         <DataGridCheckBoxColumn Header="OK" Binding="{Binding IsSelected, UpdateSourceTrigger=PropertyChanged}" Width="42"/>
-                        <DataGridTextColumn Header="Nom d'origine" Binding="{Binding OriginalFileName}" Width="210" IsReadOnly="True"/>
-                        <DataGridTextColumn Header="Taille" Binding="{Binding SizeText}" Width="75" IsReadOnly="True"/>
-                        <DataGridTextColumn Header="Modifié le" Binding="{Binding LastWriteTime}" Width="120" IsReadOnly="True"/>
-                        <DataGridTextColumn Header="Supprimé le" Binding="{Binding DeletedDate}" Width="125" IsReadOnly="True"/>
-                        <DataGridTextColumn Header="Archive ZIP" Binding="{Binding ZipInfo}" Width="*" IsReadOnly="True"/>
+                        <DataGridTextColumn x:Name="ColBinOrig" Header="Original Name" Binding="{Binding OriginalFileName}" Width="210" IsReadOnly="True"/>
+                        <DataGridTextColumn x:Name="ColBinSize" Header="Size" Binding="{Binding SizeText}" Width="75" IsReadOnly="True"/>
+                        <DataGridTextColumn x:Name="ColBinMod" Header="Modified" Binding="{Binding LastWriteTime}" Width="120" IsReadOnly="True"/>
+                        <DataGridTextColumn x:Name="ColBinDel" Header="Deleted On" Binding="{Binding DeletedDate}" Width="125" IsReadOnly="True"/>
+                        <DataGridTextColumn x:Name="ColBinZip" Header="ZIP Archive" Binding="{Binding ZipInfo}" Width="*" IsReadOnly="True"/>
                     </DataGrid.Columns>
                 </DataGrid>
 
                 <StackPanel Grid.Row="2" Orientation="Horizontal" Margin="0,12,0,0">
-                    <Button x:Name="BtnRestoreBin" Content="Restaurer les fichiers cochés vers Saves" Style="{StaticResource ActionBtn}" Background="#238636" Padding="16,10" Margin="0,0,8,0"/>
-                    <Button x:Name="BtnToggleAllBin" Content="Tout cocher / décocher" Style="{StaticResource ActionBtn}" Margin="0,0,8,0"/>
-                    <Button x:Name="BtnScanBin" Content="Rescanner la Corbeille" Style="{StaticResource ActionBtn}" Background="#1F6FEB"/>
+                    <Button x:Name="BtnRestoreBin" Content="Restore Checked to Saves" Style="{StaticResource ActionBtn}" Background="#238636" Padding="16,10" Margin="0,0,8,0"/>
+                    <Button x:Name="BtnToggleAllBin" Content="Check / Uncheck All" Style="{StaticResource ActionBtn}" Margin="0,0,8,0"/>
+                    <Button x:Name="BtnScanBin" Content="Rescan Recycle Bin" Style="{StaticResource ActionBtn}" Background="#1F6FEB"/>
                 </StackPanel>
             </Grid>
 
-            <!-- ========== PAGE 4 : PARAMÈTRES (CENTRALISÉ) ========== -->
+            <!-- ========== PAGE 5 : SETTINGS ========== -->
             <ScrollViewer x:Name="PageSettings" Grid.Row="1" Margin="18,14,18,10" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
                 <StackPanel>
-                    <!-- Section 1 : Automatisation & Confort -->
-                    <Border Background="#161B26" BorderBrush="#262E3F" BorderThickness="1" CornerRadius="8" Padding="16" Margin="0,0,0,12">
+                    <!-- Section 0 : Appearance, Language & Updates -->
+                    <Border Background="{DynamicResource BgPanelBrush}" BorderBrush="{DynamicResource BorderMainBrush}" BorderThickness="1" CornerRadius="8" Padding="16" Margin="0,0,0,12">
                         <StackPanel>
-                            <TextBlock Text="AUTOMATISATION &amp; CONFORT EN JEU" FontSize="11.5" FontWeight="Bold" Foreground="#58A6FF" Margin="0,0,0,12"/>
+                            <TextBlock x:Name="LblSetSecLangUpd" Text="APPEARANCE, LANGUAGE &amp; UPDATES" FontSize="11.5" FontWeight="Bold" Foreground="#F2CC60" Margin="0,0,0,12"/>
+                            <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
+                                <TextBlock x:Name="LblLanguage" Text="Interface language:" VerticalAlignment="Center" Width="170" Foreground="{DynamicResource TextPrimaryBrush}" FontSize="12.5"/>
+                                <ComboBox x:Name="CmbLanguage" Width="175" Padding="6,4" Margin="0,0,28,0">
+                                    <ComboBoxItem Content="English (EN)" Tag="EN"/>
+                                    <ComboBoxItem Content="Français (FR)" Tag="FR"/>
+                                </ComboBox>
+                                <TextBlock x:Name="LblTheme" Text="Visual theme:" VerticalAlignment="Center" Width="115" Foreground="{DynamicResource TextPrimaryBrush}" FontSize="12.5"/>
+                                <ComboBox x:Name="CmbTheme" Width="220" Padding="6,4">
+                                    <ComboBoxItem Content="Dark Modern" Tag="Dark"/>
+                                    <ComboBoxItem Content="They Are Billions (Steampunk)" Tag="Steampunk"/>
+                                </ComboBox>
+                            </StackPanel>
+                            <CheckBox x:Name="ChkCheckUpdates" Foreground="{DynamicResource TextPrimaryBrush}" FontSize="13" FontWeight="SemiBold" Margin="0,6,0,10" Cursor="Hand"
+                                      Content="Automatically check for updates on GitHub at startup"/>
+                            <StackPanel Orientation="Horizontal">
+                                <Button x:Name="BtnCheckUpdateNow" Content="Check for Updates" Style="{StaticResource ActionBtn}" Background="#1F6FEB" Margin="0,0,14,0"/>
+                                <TextBlock x:Name="TxtCurrentVer" Text="Current version: v1.3.1" VerticalAlignment="Center" Foreground="{DynamicResource TextMutedBrush}" FontSize="12"/>
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
 
-                            <CheckBox x:Name="ChkLaunchWithGame" Foreground="#FFFFFF" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,3" Cursor="Hand"
-                                      Content="Ouvrir automatiquement ce Save Manager quand je lance le jeu (GOG / Steam)"/>
-                            <TextBlock Text="Installe une veille discrète au démarrage de Windows qui détecte TheyAreBillions.exe."
-                                       FontSize="11.5" Foreground="#8B949E" Margin="24,0,0,10" TextWrapping="Wrap"/>
+                    <!-- Section 1 : Automation -->
+                    <Border Background="{DynamicResource BgPanelBrush}" BorderBrush="{DynamicResource BorderMainBrush}" BorderThickness="1" CornerRadius="8" Padding="16" Margin="0,0,0,12">
+                        <StackPanel>
+                            <TextBlock x:Name="LblSetSecAuto" Text="GAME AUTOMATION &amp; COMFORT" FontSize="11.5" FontWeight="Bold" Foreground="#58A6FF" Margin="0,0,0,12"/>
 
-                            <CheckBox x:Name="ChkStartInTray" Foreground="#FFFFFF" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,3" Cursor="Hand"
-                                      Content="Démarrer réduit dans la zone de notification (System Tray) avec le jeu"/>
-                            <TextBlock Text="Évite que la fenêtre passe devant le jeu au lancement automatique (icône près de l'horloge avec menu clic droit)."
-                                       FontSize="11.5" Foreground="#8B949E" Margin="24,0,0,10" TextWrapping="Wrap"/>
+                            <CheckBox x:Name="ChkLaunchWithGame" Foreground="{DynamicResource TextPrimaryBrush}" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,3" Cursor="Hand" Content="..."/>
+                            <TextBlock x:Name="TxtChkLaunchWithGameD" Text="..." FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" Margin="24,0,0,10" TextWrapping="Wrap"/>
 
-                            <CheckBox x:Name="ChkAutoStartBackup" Foreground="#FFFFFF" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,3" Cursor="Hand"
-                                      Content="Démarrer automatiquement l'Auto-Backup à l'ouverture de l'outil"/>
-                            <TextBlock Text="Active la protection des sauvegardes dès le lancement."
-                                       FontSize="11.5" Foreground="#8B949E" Margin="24,0,0,10" TextWrapping="Wrap"/>
+                            <CheckBox x:Name="ChkStartInTray" Foreground="{DynamicResource TextPrimaryBrush}" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,3" Cursor="Hand" Content="..."/>
+                            <TextBlock x:Name="TxtChkStartInTrayD" Text="..." FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" Margin="24,0,0,10" TextWrapping="Wrap"/>
 
-                            <CheckBox x:Name="ChkNotifyOnAutoBackup" Foreground="#FFFFFF" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,3" Cursor="Hand"
-                                      Content="Afficher une notification Windows discrète à chaque Auto-Backup"/>
-                            <TextBlock Text="Te confirme qu'une sauvegarde vient d'être mise à l'abri sans quitter le jeu."
-                                       FontSize="11.5" Foreground="#8B949E" Margin="24,0,0,10" TextWrapping="Wrap"/>
+                            <CheckBox x:Name="ChkAutoStartBackup" Foreground="{DynamicResource TextPrimaryBrush}" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,3" Cursor="Hand" Content="..."/>
+                            <TextBlock x:Name="TxtChkAutoStartBackupD" Text="..." FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" Margin="24,0,0,10" TextWrapping="Wrap"/>
 
-                            <CheckBox x:Name="ChkCloseAfterGame" Foreground="#FFFFFF" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,3" Cursor="Hand"
-                                      Content="Fermer automatiquement l'outil après avoir quitté They Are Billions"/>
-                            <TextBlock Text="Ferme proprement le Save Manager 5 secondes après la fermeture du jeu."
-                                       FontSize="11.5" Foreground="#8B949E" Margin="24,0,0,12" TextWrapping="Wrap"/>
+                            <CheckBox x:Name="ChkNotifyOnAutoBackup" Foreground="{DynamicResource TextPrimaryBrush}" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,3" Cursor="Hand" Content="..."/>
+                            <TextBlock x:Name="TxtChkNotifyAutoD" Text="..." FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" Margin="24,0,0,10" TextWrapping="Wrap"/>
 
-                            <Border Background="#141821" BorderBrush="#262E3F" BorderThickness="1" CornerRadius="6" Padding="10">
+                            <CheckBox x:Name="ChkCloseAfterGame" Foreground="{DynamicResource TextPrimaryBrush}" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,3" Cursor="Hand" Content="..."/>
+                            <TextBlock x:Name="TxtChkCloseAfterGameD" Text="..." FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" Margin="24,0,0,12" TextWrapping="Wrap"/>
+
+                            <Border Background="{DynamicResource BgSidebarBrush}" BorderBrush="{DynamicResource BorderMainBrush}" BorderThickness="1" CornerRadius="6" Padding="10">
                                 <StackPanel Orientation="Horizontal">
-                                    <TextBlock Text="Veille Windows : " FontSize="12" Foreground="#9EA7B8"/>
+                                    <TextBlock x:Name="LblWatcherPrefix" Text="Windows Watcher: " FontSize="12" Foreground="{DynamicResource TextMutedBrush}"/>
                                     <TextBlock x:Name="TxtWatcherStatus" Text="..." FontSize="12" FontWeight="Bold" Foreground="#56D364"/>
                                 </StackPanel>
                             </Border>
                         </StackPanel>
                     </Border>
 
-                    <!-- Section 2 : Réglages Auto-Backup -->
-                    <Border Background="#161B26" BorderBrush="#262E3F" BorderThickness="1" CornerRadius="8" Padding="16" Margin="0,0,0,12">
+                    <!-- Section 1b : Permanent Health Bars -->
+                    <Border Background="{DynamicResource BgPanelBrush}" BorderBrush="{DynamicResource BorderMainBrush}" BorderThickness="1" CornerRadius="8" Padding="16" Margin="0,0,0,12">
                         <StackPanel>
-                            <TextBlock Text="RÉGLAGES DE L'AUTO-BACKUP" FontSize="11.5" FontWeight="Bold" Foreground="#56D364" Margin="0,0,0,12"/>
+                            <TextBlock x:Name="LblSetSecHealthBar" Text="PERMANENT HEALTH BARS (IN-GAME)" FontSize="11.5" FontWeight="Bold" Foreground="#F0A830" Margin="0,0,0,12"/>
+
+                            <CheckBox x:Name="ChkPermHealthBars" Foreground="{DynamicResource TextPrimaryBrush}" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,10" Cursor="Hand"
+                                      Content="Keep Unit &amp; Building Health Bars permanently visible in-game"/>
+
+                            <StackPanel Orientation="Horizontal" Margin="24,0,0,12">
+                                <TextBlock x:Name="LblHealthBarKey" Text="Key bound in-game:" VerticalAlignment="Center" Width="165" Foreground="{DynamicResource TextPrimaryBrush}" FontSize="12.5"/>
+                                <ComboBox x:Name="CmbHealthBarKey" Width="210" Padding="6,4">
+                                    <ComboBoxItem Content="F12 (Recommended)" Tag="F12"/>
+                                    <ComboBoxItem Content="F11" Tag="F11"/>
+                                    <ComboBoxItem Content="NumPad 1 (PavNum 1)" Tag="NumPad1"/>
+                                    <ComboBoxItem Content="NumPad 0 (PavNum 0)" Tag="NumPad0"/>
+                                    <ComboBoxItem Content="Scroll Lock" Tag="ScrollLock"/>
+                                    <ComboBoxItem Content="Right Ctrl" Tag="RightCtrl"/>
+                                </ComboBox>
+                            </StackPanel>
+
+                            <Border Background="{DynamicResource BgGuideBrush}" BorderBrush="#B07419" BorderThickness="1" CornerRadius="6" Padding="12,10">
+                                <StackPanel>
+                                    <TextBlock TextWrapping="Wrap" FontSize="11.5" Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,0,6">
+                                        <Run x:Name="RunHBTipWhatB" FontWeight="Bold" Foreground="#58A6FF" Text="What this does: "/>
+                                        <Run x:Name="RunHBTipWhatT" Text="..."/>
+                                    </TextBlock>
+                                    <TextBlock TextWrapping="Wrap" FontSize="11.5" Foreground="{DynamicResource TextPrimaryBrush}">
+                                        <Run x:Name="RunHBTipKeyB" FontWeight="Bold" Foreground="#F2B84B" Text="Recommended in-game setup: "/>
+                                        <Run x:Name="RunHBTipKeyT" Text="..."/>
+                                    </TextBlock>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Section 2 : Auto-Backup Settings -->
+                    <Border Background="{DynamicResource BgPanelBrush}" BorderBrush="{DynamicResource BorderMainBrush}" BorderThickness="1" CornerRadius="8" Padding="16" Margin="0,0,0,12">
+                        <StackPanel>
+                            <TextBlock x:Name="LblSetSecBackup" Text="AUTO-BACKUP SETTINGS" FontSize="11.5" FontWeight="Bold" Foreground="#56D364" Margin="0,0,0,12"/>
                             <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
-                                <TextBlock Text="Taille minimum d'une sauvegarde de mission (Ko) :" VerticalAlignment="Center" Width="310" Foreground="#E6EDF3" FontSize="12.5"/>
+                                <TextBlock x:Name="LblMinKB" Text="Minimum mission save size (KB):" VerticalAlignment="Center" Width="310" Foreground="{DynamicResource TextPrimaryBrush}" FontSize="12.5"/>
                                 <TextBox x:Name="TxtMinKB" Text="25" Width="70" Padding="6,4" Background="#0F1117" Foreground="#FFFFFF" BorderBrush="#30363D"/>
-                                <TextBlock Text="(ignore les sauvegardes de défaite ~12 Ko)" VerticalAlignment="Center" Margin="10,0,0,0" Foreground="#7D8590" FontSize="11.5"/>
+                                <TextBlock x:Name="LblMinKBHint" Text="..." VerticalAlignment="Center" Margin="10,0,0,0" Foreground="{DynamicResource TextMutedBrush}" FontSize="11.5"/>
                             </StackPanel>
                             <StackPanel Orientation="Horizontal">
-                                <TextBlock Text="Nombre maximum d'Auto-Backups conservés :" VerticalAlignment="Center" Width="310" Foreground="#E6EDF3" FontSize="12.5"/>
+                                <TextBlock x:Name="LblMaxKeep" Text="Maximum Auto-Backups to keep:" VerticalAlignment="Center" Width="310" Foreground="{DynamicResource TextPrimaryBrush}" FontSize="12.5"/>
                                 <TextBox x:Name="TxtMaxKeep" Text="15" Width="70" Padding="6,4" Background="#0F1117" Foreground="#FFFFFF" BorderBrush="#30363D"/>
-                                <TextBlock Text="(rotation automatique des plus anciens)" VerticalAlignment="Center" Margin="10,0,0,0" Foreground="#7D8590" FontSize="11.5"/>
+                                <TextBlock x:Name="LblMaxKeepHint" Text="..." VerticalAlignment="Center" Margin="10,0,0,0" Foreground="{DynamicResource TextMutedBrush}" FontSize="11.5"/>
                             </StackPanel>
                         </StackPanel>
                     </Border>
 
-                    <!-- Section 3 : Dossiers & Exécutable du jeu -->
-                    <Border Background="#161B26" BorderBrush="#262E3F" BorderThickness="1" CornerRadius="8" Padding="16" Margin="0,0,0,12">
+                    <!-- Section 3 : Paths -->
+                    <Border Background="{DynamicResource BgPanelBrush}" BorderBrush="{DynamicResource BorderMainBrush}" BorderThickness="1" CornerRadius="8" Padding="16" Margin="0,0,0,12">
                         <StackPanel>
-                            <TextBlock Text="DOSSIERS &amp; EXÉCUTABLE DU JEU (GOG / STEAM)" FontSize="11.5" FontWeight="Bold" Foreground="#D2A8FF" Margin="0,0,0,12"/>
+                            <TextBlock x:Name="LblSetSecPaths" Text="FOLDERS &amp; GAME EXECUTABLE" FontSize="11.5" FontWeight="Bold" Foreground="#D2A8FF" Margin="0,0,0,12"/>
 
                             <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
-                                <TextBlock Text="Exécutable du jeu (TheyAreBillions.exe) : " FontSize="12" Foreground="#9EA7B8"/>
+                                <TextBlock x:Name="LblGameExe" Text="Game executable: " FontSize="12" Foreground="{DynamicResource TextMutedBrush}"/>
                                 <TextBlock x:Name="TxtGameEdition" Text="" FontSize="12" FontWeight="SemiBold" Foreground="#56D364"/>
                             </StackPanel>
                             <DockPanel Margin="0,0,0,12">
-                                <Button x:Name="BtnAutoDetectGame" DockPanel.Dock="Right" Content="Auto-détecter" Style="{StaticResource ActionBtn}" Background="#1F6FEB" Margin="6,0,0,0"/>
-                                <Button x:Name="BtnBrowseGame" DockPanel.Dock="Right" Content="Parcourir..." Style="{StaticResource ActionBtn}" Margin="8,0,0,0"/>
+                                <Button x:Name="BtnAutoDetectGame" DockPanel.Dock="Right" Content="Auto-Detect" Style="{StaticResource ActionBtn}" Background="#1F6FEB" Margin="6,0,0,0"/>
+                                <Button x:Name="BtnBrowseGame" DockPanel.Dock="Right" Content="Browse..." Style="{StaticResource ActionBtn}" Margin="8,0,0,0"/>
                                 <TextBox x:Name="TxtGameExePath" IsReadOnly="True" Padding="8,6" Background="#0F1117" Foreground="#E6EDF3" BorderBrush="#30363D"/>
                             </DockPanel>
 
-                            <TextBlock Text="Dossier Saves de They Are Billions :" FontSize="12" Foreground="#9EA7B8" Margin="0,0,0,4"/>
+                            <TextBlock x:Name="LblSavesFolder" Text="Saves folder:" FontSize="12" Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,0,4"/>
                             <DockPanel>
-                                <Button x:Name="BtnChangeDir" DockPanel.Dock="Right" Content="Parcourir..." Style="{StaticResource ActionBtn}" Margin="8,0,0,0"/>
+                                <Button x:Name="BtnChangeDir" DockPanel.Dock="Right" Content="Browse..." Style="{StaticResource ActionBtn}" Margin="8,0,0,0"/>
                                 <TextBox x:Name="TxtSettingsSavesDir" IsReadOnly="True" Padding="8,6" Background="#0F1117" Foreground="#E6EDF3" BorderBrush="#30363D"/>
                             </DockPanel>
                         </StackPanel>
                     </Border>
 
-                    <!-- Boutons bas de page Paramètres -->
                     <DockPanel Margin="0,0,0,8">
-                        <Button x:Name="BtnResetSettings" DockPanel.Dock="Right" Content="Réinitialiser par défaut" Style="{StaticResource ActionBtn}" Background="#3D1F24"/>
+                        <Button x:Name="BtnResetSettings" DockPanel.Dock="Right" Content="Reset Defaults" Style="{StaticResource ActionBtn}" Background="#3D1F24"/>
                         <StackPanel Orientation="Horizontal">
-                            <Button x:Name="BtnSaveSettings" Content="Enregistrer les réglages" Style="{StaticResource ActionBtn}" Background="#238636" Padding="18,9" Margin="0,0,10,0"/>
-                            <Button x:Name="BtnOpenAppDir" Content="Ouvrir le dossier de l'outil" Style="{StaticResource ActionBtn}" Padding="14,9"/>
+                            <Button x:Name="BtnSaveSettings" Content="Save Settings" Style="{StaticResource ActionBtn}" Background="#238636" Padding="18,9" Margin="0,0,10,0"/>
+                            <Button x:Name="BtnOpenAppDir" Content="Open Tool Folder" Style="{StaticResource ActionBtn}" Padding="14,9"/>
                         </StackPanel>
                     </DockPanel>
                 </StackPanel>
             </ScrollViewer>
 
-            <!-- ========== JOURNAL D'ACTIVITÉ ========== -->
-            <Border Grid.Row="2" Background="#141821" BorderBrush="#232A3A" BorderThickness="0,1,0,0" Padding="16,6,16,10">
+            <!-- ========== ACTIVITY LOG ========== -->
+            <Border Grid.Row="2" Background="{DynamicResource BgSidebarBrush}" BorderBrush="{DynamicResource BorderMainBrush}" BorderThickness="0,1,0,0" Padding="16,6,16,10">
                 <DockPanel>
-                    <TextBlock DockPanel.Dock="Top" Text="Journal d'activité" FontSize="11" FontWeight="Bold" Foreground="#7D8590" Margin="0,0,0,4"/>
+                    <TextBlock x:Name="LblLogTitle" DockPanel.Dock="Top" Text="Activity Log" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,0,4"/>
                     <TextBox x:Name="TxtLog" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"
-                             Background="#0F1117" Foreground="#C9D1D9" BorderBrush="#232A3A" BorderThickness="1"
+                             Background="#0F1117" Foreground="#C9D1D9" BorderBrush="{DynamicResource BorderMainBrush}" BorderThickness="1"
                              FontFamily="Consolas" FontSize="11.5" Padding="8,5"/>
                 </DockPanel>
             </Border>
@@ -755,75 +1279,219 @@ function Show-NoteDialog {
 $reader = New-Object System.Xml.XmlNodeReader $xaml
 $window = [Windows.Markup.XamlReader]::Load($reader)
 
-# Récupération des contrôles
-$NavSaves              = $window.FindName("NavSaves")
-$NavHistory            = $window.FindName("NavHistory")
-$NavBin                = $window.FindName("NavBin")
-$NavSettings           = $window.FindName("NavSettings")
-$PageSaves             = $window.FindName("PageSaves")
-$PageHistory           = $window.FindName("PageHistory")
-$PageBin               = $window.FindName("PageBin")
-$PageSettings          = $window.FindName("PageSettings")
-$TxtPageTitle          = $window.FindName("TxtPageTitle")
-$TxtSavesPath          = $window.FindName("TxtSavesPath")
-$TxtGameStatus         = $window.FindName("TxtGameStatus")
-$TxtSidebarWatch       = $window.FindName("TxtSidebarWatch")
-$TxtLog                = $window.FindName("TxtLog")
+# Bind controls
+$MainContentGrid        = $window.FindName("MainContentGrid")
+$TxtSubtitle            = $window.FindName("TxtSubtitle")
+$NavSaves               = $window.FindName("NavSaves")
+$NavHistory             = $window.FindName("NavHistory")
+$NavMaps                = $window.FindName("NavMaps")
+$NavBin                 = $window.FindName("NavBin")
+$NavSettings            = $window.FindName("NavSettings")
+$PageSaves              = $window.FindName("PageSaves")
+$PageHistory            = $window.FindName("PageHistory")
+$PageMaps               = $window.FindName("PageMaps")
+$PageBin                = $window.FindName("PageBin")
+$PageSettings           = $window.FindName("PageSettings")
+$TxtPageTitle           = $window.FindName("TxtPageTitle")
+$TxtSavesPath           = $window.FindName("TxtSavesPath")
+$LblAutoBackupSide      = $window.FindName("LblAutoBackupSide")
+$LblGameStatusSide      = $window.FindName("LblGameStatusSide")
+$TxtGameStatus          = $window.FindName("TxtGameStatus")
+$TxtSidebarWatch        = $window.FindName("TxtSidebarWatch")
+$LblLogTitle            = $window.FindName("LblLogTitle")
+$TxtLog                 = $window.FindName("TxtLog")
 
-$BtnLaunchGame         = $window.FindName("BtnLaunchGame")
-$BtnHideToTray         = $window.FindName("BtnHideToTray")
-$BtnOpenDir            = $window.FindName("BtnOpenDir")
-$BtnRefresh            = $window.FindName("BtnRefresh")
-$BtnKillGame           = $window.FindName("BtnKillGame")
+$BtnUpdateBadge         = $window.FindName("BtnUpdateBadge")
+$BtnLaunchGame          = $window.FindName("BtnLaunchGame")
+$BtnHideToTray          = $window.FindName("BtnHideToTray")
+$BtnOpenDir             = $window.FindName("BtnOpenDir")
+$BtnRefresh             = $window.FindName("BtnRefresh")
+$BtnKillGame            = $window.FindName("BtnKillGame")
 
-$DgSaves               = $window.FindName("DgSaves")
-$BtnManualBackup       = $window.FindName("BtnManualBackup")
-$BtnSyncBackup         = $window.FindName("BtnSyncBackup")
-$BtnRestoreBackup      = $window.FindName("BtnRestoreBackup")
-$BtnRestoreCamp        = $window.FindName("BtnRestoreCamp")
+$RunSavesGuideBold      = $window.FindName("RunSavesGuideBold")
+$RunSavesGuideText      = $window.FindName("RunSavesGuideText")
+$DgSaves                = $window.FindName("DgSaves")
+$ColSavesFile           = $window.FindName("ColSavesFile")
+$ColSavesSize           = $window.FindName("ColSavesSize")
+$ColSavesDate           = $window.FindName("ColSavesDate")
+$ColSavesCheck          = $window.FindName("ColSavesCheck")
+$ColSavesZip            = $window.FindName("ColSavesZip")
+$ColSavesDiag           = $window.FindName("ColSavesDiag")
+$BtnManualBackup        = $window.FindName("BtnManualBackup")
+$BtnSyncBackup          = $window.FindName("BtnSyncBackup")
+$BtnRestoreBackup       = $window.FindName("BtnRestoreBackup")
+$BtnRestoreCamp         = $window.FindName("BtnRestoreCamp")
+$TxtCardUndoTitle       = $window.FindName("TxtCardUndoTitle")
+$TxtCardUndoDesc        = $window.FindName("TxtCardUndoDesc")
+$TxtCardManualTitle     = $window.FindName("TxtCardManualTitle")
+$TxtCardManualDesc      = $window.FindName("TxtCardManualDesc")
+$TxtCardRepairTitle     = $window.FindName("TxtCardRepairTitle")
+$TxtCardRepairDesc      = $window.FindName("TxtCardRepairDesc")
+$TxtCardPlanBTitle      = $window.FindName("TxtCardPlanBTitle")
+$TxtCardPlanBDesc       = $window.FindName("TxtCardPlanBDesc")
 
-$DgHistory             = $window.FindName("DgHistory")
-$TxtHistorySummary     = $window.FindName("TxtHistorySummary")
-$BtnToggleWatch        = $window.FindName("BtnToggleWatch")
-$TxtWatchState         = $window.FindName("TxtWatchState")
-$BtnRestoreHistory     = $window.FindName("BtnRestoreHistory")
-$BtnEditNote           = $window.FindName("BtnEditNote")
-$BtnDeleteBackup       = $window.FindName("BtnDeleteBackup")
-$BtnRefreshHistory     = $window.FindName("BtnRefreshHistory")
-$BtnOpenBackups        = $window.FindName("BtnOpenBackups")
+$TxtHistHeaderTitle     = $window.FindName("TxtHistHeaderTitle")
+$TxtHistHeaderDesc      = $window.FindName("TxtHistHeaderDesc")
+$TxtHistorySummary      = $window.FindName("TxtHistorySummary")
+$DgHistory              = $window.FindName("DgHistory")
+$ColHistDate            = $window.FindName("ColHistDate")
+$ColHistType            = $window.FindName("ColHistType")
+$ColHistFile            = $window.FindName("ColHistFile")
+$ColHistSize            = $window.FindName("ColHistSize")
+$ColHistNote            = $window.FindName("ColHistNote")
+$BtnToggleWatch         = $window.FindName("BtnToggleWatch")
+$TxtWatchState          = $window.FindName("TxtWatchState")
+$BtnRestoreHistory      = $window.FindName("BtnRestoreHistory")
+$BtnEditNote            = $window.FindName("BtnEditNote")
+$BtnDeleteBackup        = $window.FindName("BtnDeleteBackup")
+$BtnRefreshHistory      = $window.FindName("BtnRefreshHistory")
+$BtnOpenBackups         = $window.FindName("BtnOpenBackups")
 
-$DgBin                 = $window.FindName("DgBin")
-$BtnScanBin            = $window.FindName("BtnScanBin")
-$BtnToggleAllBin       = $window.FindName("BtnToggleAllBin")
-$BtnRestoreBin         = $window.FindName("BtnRestoreBin")
+$TxtMapsHeaderTitle     = $window.FindName("TxtMapsHeaderTitle")
+$TxtMapsHeaderDesc      = $window.FindName("TxtMapsHeaderDesc")
+$BtnOpenWorkshop        = $window.FindName("BtnOpenWorkshop")
+$TxtWorkshopUrl         = $window.FindName("TxtWorkshopUrl")
+$BtnDownloadWorkshop    = $window.FindName("BtnDownloadWorkshop")
+$BtnImportLocalMap      = $window.FindName("BtnImportLocalMap")
+$DgMaps                 = $window.FindName("DgMaps")
+$ColMapName             = $window.FindName("ColMapName")
+$ColMapSize             = $window.FindName("ColMapSize")
+$ColMapDate             = $window.FindName("ColMapDate")
+$ColMapCheck            = $window.FindName("ColMapCheck")
+$ColMapPath             = $window.FindName("ColMapPath")
+$BtnDeleteMap           = $window.FindName("BtnDeleteMap")
+$BtnRefreshMaps         = $window.FindName("BtnRefreshMaps")
+$BtnOpenMapsDir         = $window.FindName("BtnOpenMapsDir")
 
-# Paramètres
-$ChkLaunchWithGame     = $window.FindName("ChkLaunchWithGame")
-$ChkStartInTray        = $window.FindName("ChkStartInTray")
-$ChkAutoStartBackup    = $window.FindName("ChkAutoStartBackup")
-$ChkNotifyOnAutoBackup = $window.FindName("ChkNotifyOnAutoBackup")
-$ChkCloseAfterGame     = $window.FindName("ChkCloseAfterGame")
-$TxtWatcherStatus      = $window.FindName("TxtWatcherStatus")
-$TxtMinKB              = $window.FindName("TxtMinKB")
-$TxtMaxKeep            = $window.FindName("TxtMaxKeep")
-$TxtGameEdition        = $window.FindName("TxtGameEdition")
-$TxtGameExePath        = $window.FindName("TxtGameExePath")
-$BtnBrowseGame         = $window.FindName("BtnBrowseGame")
-$BtnAutoDetectGame     = $window.FindName("BtnAutoDetectGame")
-$TxtSettingsSavesDir   = $window.FindName("TxtSettingsSavesDir")
-$BtnChangeDir          = $window.FindName("BtnChangeDir")
-$BtnSaveSettings       = $window.FindName("BtnSaveSettings")
-$BtnResetSettings      = $window.FindName("BtnResetSettings")
-$BtnOpenAppDir         = $window.FindName("BtnOpenAppDir")
+$RunBinGuideBold        = $window.FindName("RunBinGuideBold")
+$RunBinGuideText        = $window.FindName("RunBinGuideText")
+$DgBin                  = $window.FindName("DgBin")
+$ColBinOrig             = $window.FindName("ColBinOrig")
+$ColBinSize             = $window.FindName("ColBinSize")
+$ColBinMod              = $window.FindName("ColBinMod")
+$ColBinDel              = $window.FindName("ColBinDel")
+$ColBinZip              = $window.FindName("ColBinZip")
+$BtnScanBin             = $window.FindName("BtnScanBin")
+$BtnToggleAllBin        = $window.FindName("BtnToggleAllBin")
+$BtnRestoreBin          = $window.FindName("BtnRestoreBin")
+
+# Settings controls
+$LblSetSecLangUpd       = $window.FindName("LblSetSecLangUpd")
+$LblLanguage            = $window.FindName("LblLanguage")
+$CmbLanguage            = $window.FindName("CmbLanguage")
+$LblTheme               = $window.FindName("LblTheme")
+$CmbTheme               = $window.FindName("CmbTheme")
+$ChkCheckUpdates        = $window.FindName("ChkCheckUpdates")
+$BtnCheckUpdateNow      = $window.FindName("BtnCheckUpdateNow")
+$TxtCurrentVer          = $window.FindName("TxtCurrentVer")
+$LblSetSecAuto          = $window.FindName("LblSetSecAuto")
+$ChkLaunchWithGame      = $window.FindName("ChkLaunchWithGame")
+$TxtChkLaunchWithGameD  = $window.FindName("TxtChkLaunchWithGameD")
+$ChkStartInTray         = $window.FindName("ChkStartInTray")
+$TxtChkStartInTrayD     = $window.FindName("TxtChkStartInTrayD")
+$ChkAutoStartBackup     = $window.FindName("ChkAutoStartBackup")
+$TxtChkAutoStartBackupD = $window.FindName("TxtChkAutoStartBackupD")
+$ChkNotifyOnAutoBackup  = $window.FindName("ChkNotifyOnAutoBackup")
+$TxtChkNotifyAutoD      = $window.FindName("TxtChkNotifyAutoD")
+$ChkCloseAfterGame      = $window.FindName("ChkCloseAfterGame")
+$TxtChkCloseAfterGameD  = $window.FindName("TxtChkCloseAfterGameD")
+$LblWatcherPrefix       = $window.FindName("LblWatcherPrefix")
+$TxtWatcherStatus       = $window.FindName("TxtWatcherStatus")
+$LblSetSecHealthBar     = $window.FindName("LblSetSecHealthBar")
+$ChkPermHealthBars      = $window.FindName("ChkPermHealthBars")
+$LblHealthBarKey        = $window.FindName("LblHealthBarKey")
+$CmbHealthBarKey        = $window.FindName("CmbHealthBarKey")
+$RunHBTipWhatB          = $window.FindName("RunHBTipWhatB")
+$RunHBTipWhatT          = $window.FindName("RunHBTipWhatT")
+$RunHBTipKeyB           = $window.FindName("RunHBTipKeyB")
+$RunHBTipKeyT           = $window.FindName("RunHBTipKeyT")
+$LblSetSecBackup        = $window.FindName("LblSetSecBackup")
+$LblMinKB               = $window.FindName("LblMinKB")
+$TxtMinKB               = $window.FindName("TxtMinKB")
+$LblMinKBHint           = $window.FindName("LblMinKBHint")
+$LblMaxKeep             = $window.FindName("LblMaxKeep")
+$TxtMaxKeep             = $window.FindName("TxtMaxKeep")
+$LblMaxKeepHint         = $window.FindName("LblMaxKeepHint")
+$LblSetSecPaths         = $window.FindName("LblSetSecPaths")
+$LblGameExe             = $window.FindName("LblGameExe")
+$TxtGameEdition         = $window.FindName("TxtGameEdition")
+$TxtGameExePath         = $window.FindName("TxtGameExePath")
+$BtnBrowseGame          = $window.FindName("BtnBrowseGame")
+$BtnAutoDetectGame      = $window.FindName("BtnAutoDetectGame")
+$LblSavesFolder         = $window.FindName("LblSavesFolder")
+$TxtSettingsSavesDir    = $window.FindName("TxtSettingsSavesDir")
+$BtnChangeDir           = $window.FindName("BtnChangeDir")
+$BtnSaveSettings        = $window.FindName("BtnSaveSettings")
+$BtnResetSettings       = $window.FindName("BtnResetSettings")
+$BtnOpenAppDir          = $window.FindName("BtnOpenAppDir")
 
 # ==============================================================================
-# SYSTEM TRAY (ZONE DE NOTIFICATION)
+# THEME ENGINE (Dark Modern / They Are Billions Steampunk)
+# ==============================================================================
+function Set-BrushRes {
+    param([string]$Key, [string]$Hex)
+    $window.Resources[$Key] = [System.Windows.Media.BrushConverter]::new().ConvertFromString($Hex)
+}
+
+function Apply-Theme {
+    param([string]$ThemeName)
+    $bgPng = Join-Path $PSScriptRoot "tab_theme_bg.png"
+
+    if ($ThemeName -eq "Steampunk") {
+        Set-BrushRes "BgMainBrush"      "#0B120E"
+        Set-BrushRes "BgSidebarBrush"   "#101A14"
+        Set-BrushRes "BgPanelBrush"     "#142119"
+        Set-BrushRes "BgGuideBrush"     "#18261C"
+        Set-BrushRes "BgRowAltBrush"    "#18271E"
+        Set-BrushRes "BgHeaderBrush"    "#1E3024"
+        Set-BrushRes "BorderMainBrush"  "#7A5D28"
+        Set-BrushRes "BorderGuideBrush" "#B88E3E"
+        Set-BrushRes "TextPrimaryBrush" "#EFE6D0"
+        Set-BrushRes "TextTitleBrush"   "#E8C978"
+        Set-BrushRes "TextMutedBrush"   "#A8A088"
+        Set-BrushRes "BtnDefaultBrush"  "#292318"
+        $window.Resources["TitleFontFamily"] = New-Object System.Windows.Media.FontFamily("Georgia")
+
+        if (Test-Path -LiteralPath $bgPng) {
+            try {
+                $bmp = New-Object System.Windows.Media.Imaging.BitmapImage
+                $bmp.BeginInit()
+                $bmp.UriSource = [Uri]::new($bgPng)
+                $bmp.CacheOption = [System.Windows.Media.Imaging.BitmapCacheOption]::OnLoad
+                $bmp.EndInit()
+                $imgBrush = New-Object System.Windows.Media.ImageBrush($bmp)
+                $imgBrush.Stretch = [System.Windows.Media.Stretch]::UniformToFill
+                $MainContentGrid.Background = $imgBrush
+            } catch {
+                $MainContentGrid.Background = $window.Resources["BgMainBrush"]
+            }
+        }
+    }
+    else {
+        Set-BrushRes "BgMainBrush"      "#0F1117"
+        Set-BrushRes "BgSidebarBrush"   "#141821"
+        Set-BrushRes "BgPanelBrush"     "#161B26"
+        Set-BrushRes "BgGuideBrush"     "#161D2B"
+        Set-BrushRes "BgRowAltBrush"    "#1A202E"
+        Set-BrushRes "BgHeaderBrush"    "#1F2636"
+        Set-BrushRes "BorderMainBrush"  "#232A3A"
+        Set-BrushRes "BorderGuideBrush" "#26344F"
+        Set-BrushRes "TextPrimaryBrush" "#E6EDF3"
+        Set-BrushRes "TextTitleBrush"   "#FFFFFF"
+        Set-BrushRes "TextMutedBrush"   "#9EA7B8"
+        Set-BrushRes "BtnDefaultBrush"  "#212636"
+        $window.Resources["TitleFontFamily"] = New-Object System.Windows.Media.FontFamily("Segoe UI")
+        $MainContentGrid.Background = $window.Resources["BgMainBrush"]
+    }
+    Set-ActivePage $script:CurrentPage
+}
+
+# ==============================================================================
+# SYSTEM TRAY & ZOMBIE ICON
 # ==============================================================================
 $script:IconPath = Join-Path $PSScriptRoot "tab_zombie.ico"
 if (Test-Path -LiteralPath $script:IconPath) {
-    try {
-        $window.Icon = [System.Windows.Media.Imaging.BitmapFrame]::Create([Uri]::new($script:IconPath))
-    } catch { }
+    try { $window.Icon = [System.Windows.Media.Imaging.BitmapFrame]::Create([Uri]::new($script:IconPath)) } catch { }
 }
 
 $notifyIcon = New-Object System.Windows.Forms.NotifyIcon
@@ -837,36 +1505,179 @@ $notifyIcon.Text = "They Are Billions — Save Manager"
 $notifyIcon.Visible = $true
 
 $trayMenu = New-Object System.Windows.Forms.ContextMenuStrip
-$miShow    = $trayMenu.Items.Add("Ouvrir Save Manager")
-$miBackup  = $trayMenu.Items.Add("Sauvegarder maintenant")
-$miLaunch  = $trayMenu.Items.Add("Lancer They Are Billions")
+$miShow   = $trayMenu.Items.Add("Open Save Manager")
+$miBackup = $trayMenu.Items.Add("Backup Now")
+$miLaunch     = $trayMenu.Items.Add("Launch They Are Billions")
+$miHealthBars = $trayMenu.Items.Add("Permanent Health Bars: OFF")
 [void]$trayMenu.Items.Add("-")
-$miKill    = $trayMenu.Items.Add("Arrêt d'urgence (Kill jeu)")
+$miKill   = $trayMenu.Items.Add("Emergency Kill (Game)")
 [void]$trayMenu.Items.Add("-")
-$miQuit    = $trayMenu.Items.Add("Quitter")
+$miQuit   = $trayMenu.Items.Add("Quit")
 $notifyIcon.ContextMenuStrip = $trayMenu
 
 function Show-MainWindow {
-    $window.Show()
-    $window.WindowState = "Normal"
-    $window.Activate() | Out-Null
+    $window.Show(); $window.WindowState = "Normal"; $window.Activate() | Out-Null
 }
 
 function Hide-ToTray {
     $window.Hide()
-    $notifyIcon.ShowBalloonTip(2500, "TAB Save Manager", "Réduit dans la zone de notification. Double-clic sur l'icône pour rouvrir.", [System.Windows.Forms.ToolTipIcon]::Info)
+    $msg = if ($script:Config.Language -eq "FR") { "Réduit dans la zone de notification. Double-clic sur l'icône zombie pour rouvrir." } else { "Minimized to System Tray. Double-click the zombie icon to reopen." }
+    $notifyIcon.ShowBalloonTip(2500, "TAB Save Manager", $msg, [System.Windows.Forms.ToolTipIcon]::Info)
 }
 
+$script:ForceExit = $false
 $notifyIcon.Add_DoubleClick({ Show-MainWindow })
 $miShow.Add_Click({ Show-MainWindow })
-$script:ForceExit = $false
-$miQuit.Add_Click({
-    $script:ForceExit = $true
-    $window.Close()
-})
+$miQuit.Add_Click({ $script:ForceExit = $true; $window.Close() })
 
 # ==============================================================================
-# UTILITAIRES UI & LOGS
+# APPLY LANGUAGE
+# ==============================================================================
+function Apply-Language {
+    $window.Title               = T "AppTitle"
+    $TxtSubtitle.Text           = T "Subtitle"
+    $NavSaves.Content           = T "NavSaves"
+    $NavHistory.Content         = "$(T 'NavHistory') ($($script:HistoryCount))"
+    $NavMaps.Content            = "$(T 'NavMaps') ($($script:MapsCount))"
+    $NavBin.Content             = "$(T 'NavBin') ($($script:BinCount))"
+    $NavSettings.Content        = T "NavSettings"
+
+    if ($script:PendingUpdate) {
+        $BtnUpdateBadge.Content = (T "BadgeUpdateFmt") -f $script:PendingUpdate.Version
+    }
+
+    $BtnLaunchGame.Content      = T "BtnLaunchGame"
+    $BtnHideToTray.Content      = T "BtnHideToTray"
+    $BtnOpenDir.Content         = T "BtnOpenDir"
+    $BtnRefresh.Content         = T "BtnRefresh"
+    $BtnKillGame.Content        = T "BtnKillGame"
+    $LblAutoBackupSide.Text     = T "LblAutoBackupSide"
+    $LblGameStatusSide.Text     = T "LblGameStatusSide"
+    $LblLogTitle.Text           = T "LogTitle"
+
+    $RunSavesGuideBold.Text     = T "SavesGuideBold"
+    $RunSavesGuideText.Text     = T "SavesGuideText1"
+    $ColSavesFile.Header        = T "ColFile"
+    $ColSavesSize.Header        = T "ColSize"
+    $ColSavesDate.Header        = T "ColModified"
+    $ColSavesCheck.Header       = T "ColCheck"
+    $ColSavesZip.Header         = T "ColZip"
+    $ColSavesDiag.Header        = T "ColDiag"
+
+    $TxtCardUndoTitle.Text      = T "CardUndoTitle"
+    $TxtCardUndoDesc.Text       = T "CardUndoDesc"
+    $TxtCardManualTitle.Text    = T "CardManualTitle"
+    $TxtCardManualDesc.Text     = T "CardManualDesc"
+    $TxtCardRepairTitle.Text    = T "CardRepairTitle"
+    $TxtCardRepairDesc.Text     = T "CardRepairDesc"
+    $TxtCardPlanBTitle.Text     = T "CardPlanBTitle"
+    $TxtCardPlanBDesc.Text      = T "CardPlanBDesc"
+
+    $TxtHistHeaderTitle.Text    = T "HistHeaderTitle"
+    $TxtHistHeaderDesc.Text     = T "HistHeaderDesc"
+    $ColHistDate.Header         = T "ColDate"
+    $ColHistType.Header         = T "ColType"
+    $ColHistFile.Header         = T "ColSaveFile"
+    $ColHistSize.Header         = T "ColSize"
+    $ColHistNote.Header         = T "ColNote"
+    $BtnRestoreHistory.Content  = T "BtnRestore1Click"
+    $BtnEditNote.Content        = T "BtnEditNote"
+    $BtnDeleteBackup.Content    = T "BtnDeleteBackup"
+    $BtnRefreshHistory.Content  = T "BtnRefresh"
+    $BtnOpenBackups.Content     = T "BtnOpenBackups"
+
+    $TxtMapsHeaderTitle.Text    = T "MapsHeaderTitle"
+    $TxtMapsHeaderDesc.Text     = T "MapsHeaderDesc"
+    $BtnOpenWorkshop.Content    = T "BtnOpenWorkshop"
+    $BtnDownloadWorkshop.Content = T "BtnDownloadWorkshop"
+    $BtnImportLocalMap.Content  = T "BtnImportLocalMap"
+    $ColMapName.Header          = T "ColMapName"
+    $ColMapSize.Header          = T "ColSize"
+    $ColMapDate.Header          = T "ColModified"
+    $ColMapCheck.Header         = ".zxcheck"
+    $ColMapPath.Header          = T "ColMapPath"
+    $BtnDeleteMap.Content       = T "BtnDeleteMap"
+    $BtnRefreshMaps.Content     = T "BtnRefresh"
+    $BtnOpenMapsDir.Content     = T "BtnOpenMapsDir"
+
+    $RunBinGuideBold.Text       = T "BinGuideBold"
+    $RunBinGuideText.Text       = T "BinGuideText"
+    $ColBinOrig.Header          = T "ColOrigName"
+    $ColBinSize.Header          = T "ColSize"
+    $ColBinMod.Header           = T "ColModified"
+    $ColBinDel.Header           = T "ColDeleted"
+    $ColBinZip.Header           = T "ColZip"
+    $BtnRestoreBin.Content      = T "BtnRestoreBin"
+    $BtnToggleAllBin.Content    = T "BtnToggleAllBin"
+    $BtnScanBin.Content         = T "BtnScanBin"
+
+    $LblSetSecLangUpd.Text      = T "SetSecLangUpd"
+    $LblLanguage.Text           = T "LblLanguage"
+    $LblTheme.Text              = T "LblTheme"
+    $ChkCheckUpdates.Content    = T "ChkCheckUpdates"
+    $BtnCheckUpdateNow.Content  = T "BtnCheckUpdateNow"
+    $TxtCurrentVer.Text         = T "LblCurrentVer"
+
+    $LblSetSecAuto.Text            = T "SetSecAuto"
+    $ChkLaunchWithGame.Content     = T "ChkLaunchWithGame"
+    $TxtChkLaunchWithGameD.Text    = T "ChkLaunchWithGameD"
+    $ChkStartInTray.Content        = T "ChkStartInTray"
+    $TxtChkStartInTrayD.Text       = T "ChkStartInTrayD"
+    $ChkAutoStartBackup.Content    = T "ChkAutoStartBackup"
+    $TxtChkAutoStartBackupD.Text   = T "ChkAutoStartBackupD"
+    $ChkNotifyOnAutoBackup.Content = T "ChkNotifyAuto"
+    $TxtChkNotifyAutoD.Text        = T "ChkNotifyAutoD"
+    $ChkCloseAfterGame.Content     = T "ChkCloseAfterGame"
+    $TxtChkCloseAfterGameD.Text    = T "ChkCloseAfterGameD"
+    $LblWatcherPrefix.Text         = T "LblWatcherPrefix"
+
+    $LblSetSecBackup.Text       = T "SetSecBackup"
+    $LblMinKB.Text              = T "LblMinKB"
+    $LblMinKBHint.Text          = T "LblMinKBHint"
+    $LblMaxKeep.Text            = T "LblMaxKeep"
+    $LblMaxKeepHint.Text        = T "LblMaxKeepHint"
+    $LblSetSecPaths.Text        = T "SetSecPaths"
+    $LblGameExe.Text            = T "LblGameExe"
+    $BtnAutoDetectGame.Content  = T "BtnAutoDetect"
+    $BtnBrowseGame.Content      = T "BtnBrowse"
+    $LblSavesFolder.Text        = T "LblSavesFolder"
+    $BtnChangeDir.Content       = T "BtnBrowse"
+    $BtnSaveSettings.Content    = T "BtnSaveSettings"
+    $BtnOpenAppDir.Content      = T "BtnOpenAppDir"
+    $BtnResetSettings.Content   = T "BtnResetSettings"
+
+    $miShow.Text   = T "TrayOpen"
+    $miBackup.Text = T "TrayBackup"
+    $LblSetSecHealthBar.Text    = T "SetSecHealthBar"
+    $ChkPermHealthBars.Content  = T "ChkPermHealthBars"
+    $LblHealthBarKey.Text       = T "LblHealthBarKey"
+    $RunHBTipWhatB.Text         = T "HealthBarTipWhatB"
+    $RunHBTipWhatT.Text         = T "HealthBarTipWhatT"
+    $RunHBTipKeyB.Text          = T "HealthBarTipKeyB"
+    $RunHBTipKeyT.Text          = T "HealthBarTipKeyT"
+    $miLaunch.Text              = T "TrayLaunch"
+    $miHealthBars.Text          = if ($script:Config.PermanentHealthBars) { T "TrayHealthOn" } else { T "TrayHealthOff" }
+    $miKill.Text   = T "TrayKill"
+    $miQuit.Text   = T "TrayQuit"
+
+    if ($script:Watching) {
+        $BtnToggleWatch.Content = T "BtnStopWatch"
+        $TxtWatchState.Text     = T "WatchStateActive"
+        $TxtSidebarWatch.Text   = T "WatchActiveSide"
+    } else {
+        $BtnToggleWatch.Content = T "BtnStartWatch"
+        $TxtWatchState.Text     = T "WatchStateStopped"
+        $TxtSidebarWatch.Text   = T "WatchStopped"
+    }
+
+    Set-ActivePage $script:CurrentPage
+    Update-SettingsUI
+    Update-GameStatus
+    $TxtSavesPath.Text = "$(T 'FolderPrefix') $($script:SavesDir)"
+}
+
+# ==============================================================================
+# UI UTILITIES & LOGS
 # ==============================================================================
 function Write-Log {
     param([string]$Message)
@@ -877,24 +1688,29 @@ function Write-Log {
 
 function Set-ActivePage {
     param([string]$PageName)
-    $pages  = @{ Saves = $PageSaves; History = $PageHistory; Bin = $PageBin; Settings = $PageSettings }
-    $navs   = @{ Saves = $NavSaves;  History = $NavHistory;  Bin = $NavBin;  Settings = $NavSettings }
+    $script:CurrentPage = $PageName
+    $pages  = @{ Saves = $PageSaves; History = $PageHistory; Maps = $PageMaps; Bin = $PageBin; Settings = $PageSettings }
+    $navs   = @{ Saves = $NavSaves;  History = $NavHistory;  Maps = $NavMaps;  Bin = $NavBin;  Settings = $NavSettings }
     $titles = @{
-        Saves    = "Mes Sauvegardes"
-        History  = "Auto-Backup & Historique"
-        Bin      = "Corbeille (Session en cours)"
-        Settings = "Paramètres"
+        Saves    = T "TitleSaves"
+        History  = T "TitleHistory"
+        Maps     = T "TitleMaps"
+        Bin      = T "TitleBin"
+        Settings = T "TitleSettings"
     }
+
+    $activeBgHex = if ($script:Config.Theme -eq "Steampunk") { "#3D3116" } else { "#1F3A68" }
+    $activeFg    = if ($script:Config.Theme -eq "Steampunk") { "#F5D98B" } else { "#FFFFFF" }
 
     foreach ($k in $pages.Keys) {
         if ($k -eq $PageName) {
             $pages[$k].Visibility = "Visible"
-            $navs[$k].Background = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#1F3A68")
-            $navs[$k].Foreground = [System.Windows.Media.Brushes]::White
+            $navs[$k].Background = [System.Windows.Media.BrushConverter]::new().ConvertFromString($activeBgHex)
+            $navs[$k].Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString($activeFg)
         } else {
             $pages[$k].Visibility = "Collapsed"
             $navs[$k].Background = [System.Windows.Media.Brushes]::Transparent
-            $navs[$k].Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#9EA7B8")
+            $navs[$k].Foreground = $window.Resources["TextMutedBrush"]
         }
     }
     $TxtPageTitle.Text = $titles[$PageName]
@@ -904,24 +1720,20 @@ function Invoke-LaunchGame {
     if ($script:GameExePath -and (Test-Path -LiteralPath $script:GameExePath)) {
         try {
             Start-Process -FilePath $script:GameExePath -WorkingDirectory (Split-Path -Path $script:GameExePath -Parent)
-            Write-Log "Jeu lancé : $($script:GameExePath)"
+            Write-Log "Game launched: $($script:GameExePath)"
             return
-        }
-        catch { Write-Log "Échec lancement jeu : $($_.Exception.Message)" }
-    }
-    else {
-        $ans = [System.Windows.MessageBox]::Show("Exécutable TheyAreBillions.exe (GOG / Steam) non encore configuré.`r`nVeux-tu le sélectionner maintenant ?", "Jeu non trouvé", "YesNo", "Question")
+        } catch { Write-Log "Launch error: $($_.Exception.Message)" }
+    } else {
+        $msg = if ($script:Config.Language -eq "FR") { "TheyAreBillions.exe (GOG / Steam) non configuré.`r`nVeux-tu le sélectionner maintenant ?" } else { "TheyAreBillions.exe (GOG / Steam) not configured yet.`r`nWould you like to select it now?" }
+        $ans = [System.Windows.MessageBox]::Show($msg, "They Are Billions", "YesNo", "Question")
         if ($ans -eq "Yes") {
             $ofd = New-Object System.Windows.Forms.OpenFileDialog
-            $ofd.Filter = "TheyAreBillions.exe|TheyAreBillions.exe|Exécutables (*.exe)|*.exe"
-            $ofd.Title  = "Sélectionner TheyAreBillions.exe (version GOG ou Steam)"
+            $ofd.Filter = "TheyAreBillions.exe|TheyAreBillions.exe|Executables (*.exe)|*.exe"
             if ($ofd.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
                 $script:GameExePath = $ofd.FileName
                 $script:Config.GameExePath = $script:GameExePath
-                Save-Config
-                Update-SettingsUI
+                Save-Config; Update-SettingsUI
                 Start-Process -FilePath $script:GameExePath -WorkingDirectory (Split-Path -Path $script:GameExePath -Parent)
-                Write-Log "Jeu configuré et lancé : $($script:GameExePath)"
             }
         }
     }
@@ -929,18 +1741,54 @@ function Invoke-LaunchGame {
 
 function Invoke-KillGame {
     $procs = Get-Process -Name "TheyAreBillions" -ErrorAction SilentlyContinue
-    if (-not $procs) {
-        Write-Log "Arrêt d'urgence : TheyAreBillions.exe n'est pas en cours d'exécution."
-        return
-    }
+    if (-not $procs) { Write-Log "Emergency Kill: TheyAreBillions.exe is not running."; return }
     try {
         $procs | Stop-Process -Force -ErrorAction Stop
-        Write-Log "[ARRÊT D'URGENCE] TheyAreBillions.exe fermé instantanément sans écraser la sauvegarde !"
-        $notifyIcon.ShowBalloonTip(3000, "Arrêt d'urgence effectué", "TheyAreBillions.exe a été fermé avant l'écrasement de la sauvegarde.", [System.Windows.Forms.ToolTipIcon]::Warning)
+        Write-Log "[EMERGENCY KILL] TheyAreBillions.exe terminated!"
+        $notifyIcon.ShowBalloonTip(3000, "Emergency Kill", "TheyAreBillions.exe terminated before overwriting save.", [System.Windows.Forms.ToolTipIcon]::Warning)
         Update-GameStatus
+    } catch { Write-Log "Kill failed: $($_.Exception.Message)" }
+}
+
+
+function Release-HealthBarKey {
+    if ($script:HealthBarKeyHeld -and $script:HeldHealthBarVk -ne 0) {
+        try { [TABKeyHelper]::ReleaseKey($script:HeldHealthBarVk) } catch { }
+        $script:HealthBarKeyHeld = $false
+        $script:HeldHealthBarVk  = [byte]0
     }
-    catch {
-        Write-Log "Impossible de tuer le processus : $($_.Exception.Message)"
+}
+
+function Test-IsGameForeground {
+    try {
+        $hwnd = [TABKeyHelper]::GetForegroundWindow()
+        if ($hwnd -eq [IntPtr]::Zero) { return $false }
+        $fgPid = [uint32]0
+        [void][TABKeyHelper]::GetWindowThreadProcessId($hwnd, [ref]$fgPid)
+        if ($fgPid -eq 0) { return $false }
+        $p = Get-Process -Id $fgPid -ErrorAction SilentlyContinue
+        return ($null -ne $p -and $p.ProcessName -eq "TheyAreBillions")
+    } catch { return $false }
+}
+
+function Sync-HealthBarKeyState {
+    if (-not $script:Config.PermanentHealthBars) {
+        Release-HealthBarKey
+        return
+    }
+    if (Test-IsGameForeground) {
+        $vk = $script:HealthBarKeyMap[$script:Config.HealthBarKey]
+        if (-not $vk) { $vk = [byte]0x7B }
+        if ($script:HealthBarKeyHeld -and $script:HeldHealthBarVk -ne $vk) {
+            Release-HealthBarKey
+        }
+        if (-not $script:HealthBarKeyHeld -or -not ([TABKeyHelper]::IsKeyDown($vk))) {
+            [TABKeyHelper]::HoldKey($vk)
+            $script:HealthBarKeyHeld = $true
+            $script:HeldHealthBarVk  = $vk
+        }
+    } else {
+        Release-HealthBarKey
     }
 }
 
@@ -952,39 +1800,37 @@ function Update-GameStatus {
                 if ($proc.Path -and (Test-Path -LiteralPath $proc.Path)) {
                     $script:GameExePath = $proc.Path
                     $script:Config.GameExePath = $proc.Path
-                    Save-Config
-                    Update-SettingsUI
-                    Write-Log "Chemin du jeu détecté automatiquement : $($proc.Path)"
+                    Save-Config; Update-SettingsUI
+                    Write-Log "Auto-detected game path: $($proc.Path)"
                 }
             } catch { }
         }
-
         $script:GameWasRunning  = $true
         $script:GameClosedSince = $null
-        $TxtGameStatus.Text = "ACTIF (ferme le jeu avant de restaurer)"
+        $TxtGameStatus.Text = T "GameActive"
         $TxtGameStatus.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#F85149")
     } else {
         if ($script:GameWasRunning -and $script:Config.CloseAfterGame) {
             if ($null -eq $script:GameClosedSince) {
                 $script:GameClosedSince = Get-Date
-                Write-Log "Jeu quitté détecté — fermeture automatique de l'outil dans 5 secondes..."
-                $TxtGameStatus.Text = "Fermeture auto dans 5s..."
+                Write-Log "Game exited — auto-closing in 5s..."
+                $TxtGameStatus.Text = T "GameClosingSoon"
                 $TxtGameStatus.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#E3B341")
-            }
-            elseif (((Get-Date) - $script:GameClosedSince).TotalSeconds -ge 5) {
-                $script:ForceExit = $true
-                $window.Close()
-                return
+            } elseif (((Get-Date) - $script:GameClosedSince).TotalSeconds -ge 5) {
+                $script:ForceExit = $true; $window.Close(); return
             }
         } else {
             $script:GameClosedSince = $null
-            $TxtGameStatus.Text = "Jeu fermé (prêt)"
+            $TxtGameStatus.Text = T "GameClosed"
             $TxtGameStatus.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#56D364")
         }
     }
 }
 
 function Update-SettingsUI {
+    $CmbLanguage.SelectedIndex       = if ($script:Config.Language -eq "FR") { 1 } else { 0 }
+    $CmbTheme.SelectedIndex          = if ($script:Config.Theme -eq "Steampunk") { 1 } else { 0 }
+    $ChkCheckUpdates.IsChecked       = $script:Config.CheckUpdates
     $TxtMinKB.Text                   = [string]$script:Config.MinKB
     $TxtMaxKeep.Text                 = [string]$script:Config.MaxKeep
     $ChkLaunchWithGame.IsChecked     = $script:Config.LaunchWithGame
@@ -992,26 +1838,29 @@ function Update-SettingsUI {
     $ChkAutoStartBackup.IsChecked    = $script:Config.AutoStartBackup
     $ChkNotifyOnAutoBackup.IsChecked = $script:Config.NotifyOnAutoBackup
     $ChkCloseAfterGame.IsChecked     = $script:Config.CloseAfterGame
+    $ChkPermHealthBars.IsChecked     = $script:Config.PermanentHealthBars
+    $keyOrder = @("F12", "F11", "NumPad1", "NumPad0", "ScrollLock", "RightCtrl")
+    $kIdx = [Array]::IndexOf($keyOrder, $script:Config.HealthBarKey)
+    $CmbHealthBarKey.SelectedIndex   = if ($kIdx -ge 0) { $kIdx } else { 0 }
+    $miHealthBars.Text               = if ($script:Config.PermanentHealthBars) { T "TrayHealthOn" } else { T "TrayHealthOff" }
     $TxtSettingsSavesDir.Text        = $script:SavesDir
-    $TxtGameExePath.Text             = if ($script:GameExePath) { $script:GameExePath } else { "Non détecté — clique sur Parcourir ou lance le jeu une fois" }
+    $TxtGameExePath.Text             = if ($script:GameExePath) { $script:GameExePath } else { "-" }
     $TxtGameEdition.Text             = Get-GameEditionLabel $script:GameExePath
-    $TxtHistorySummary.Text          = "Seuils actifs : $($script:Config.MinKB) Ko min. | $($script:Config.MaxKeep) backups max (réglable dans Paramètres)"
+    $TxtHistorySummary.Text          = (T "HistSummaryFmt") -f $script:Config.MinKB, $script:Config.MaxKeep
 
     $installed = Test-Path -LiteralPath $script:StartupVbsPath
     if ($installed) {
-        $TxtWatcherStatus.Text = "ACTIVE (l'outil s'ouvrira tout seul au lancement du jeu)"
+        $TxtWatcherStatus.Text = T "WatcherActive"
         $TxtWatcherStatus.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#56D364")
     } else {
-        $TxtWatcherStatus.Text = "Désactivée (ouverture manuelle uniquement)"
+        $TxtWatcherStatus.Text = T "WatcherOff"
         $TxtWatcherStatus.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#8B949E")
     }
 }
 
 function Invoke-SafetyBackup {
-    param([string]$Label = "Manuel", [string]$Note = "")
-    if (-not (Test-Path -LiteralPath $script:BackupDir)) {
-        New-Item -ItemType Directory -Path $script:BackupDir -Force | Out-Null
-    }
+    param([string]$Label = "Manual", [string]$Note = "")
+    if (-not (Test-Path -LiteralPath $script:BackupDir)) { New-Item -ItemType Directory -Path $script:BackupDir -Force | Out-Null }
     $stamp = Get-Date -Format "yyyy-MM-dd_HH-mm-ss"
     $dest  = Join-Path $script:BackupDir "${stamp}_${Label}"
     New-Item -ItemType Directory -Path $dest -Force | Out-Null
@@ -1020,28 +1869,149 @@ function Invoke-SafetyBackup {
         $_.Extension -in ".zxsav", ".zxcheck", ".zxcampaign"
     }
     foreach ($f in $files) { Copy-Item -LiteralPath $f.FullName -Destination $dest -Force }
-
-    if (-not [string]::IsNullOrWhiteSpace($Note)) {
-        Set-Content -LiteralPath (Join-Path $dest "note.txt") -Value $Note -Encoding UTF8
-    }
-
-    Write-Log "Copie de sécurité créée : ${stamp}_${Label} ($($files.Count) fichiers)"
+    if (-not [string]::IsNullOrWhiteSpace($Note)) { Set-Content -LiteralPath (Join-Path $dest "note.txt") -Value $Note -Encoding UTF8 }
+    Write-Log "Safety backup created: ${stamp}_${Label} ($($files.Count) files)"
     return $dest
 }
 
 # ==============================================================================
-# CHARGEMENT DES DONNÉES
+# CUSTOM MAPS (STEAM WORKSHOP VIA STEAMCMD + LOCAL IMPORT)
+# ==============================================================================
+function Refresh-CustomMapsList {
+    $mapsDir = Get-CustomLevelsDir
+    $rows = New-Object System.Collections.ObjectModel.ObservableCollection[Object]
+
+    if (Test-Path -LiteralPath $mapsDir) {
+        $mapFiles = Get-ChildItem -LiteralPath $mapsDir -Filter "*.zxsav" -File -Recurse -ErrorAction SilentlyContinue | Sort-Object Name
+        foreach ($f in $mapFiles) {
+            $parent  = Split-Path -Path $f.FullName -Parent
+            $chkPath = Join-Path $parent ($f.BaseName + ".zxcheck")
+            $hasChk  = Test-Path -LiteralPath $chkPath
+            $rel     = $f.FullName.Substring($mapsDir.Length).TrimStart('\')
+            $rows.Add([PSCustomObject]@{
+                Name      = $f.BaseName
+                SizeText  = "$([math]::Round($f.Length / 1KB, 1)) KB"
+                DateText  = $f.LastWriteTime.ToString("dd/MM/yyyy HH:mm")
+                CheckText = if ($hasChk) { "OK" } else { "Missing" }
+                RelPath   = $rel
+                FullPath  = $f.FullName
+                CheckPath = $chkPath
+                ParentDir = $parent
+            })
+        }
+    }
+    $script:MapsCount = $rows.Count
+    $DgMaps.ItemsSource = $rows
+    $NavMaps.Content = "$(T 'NavMaps') ($($rows.Count))"
+}
+
+function Invoke-DownloadWorkshopMap {
+    param([string]$InputText)
+
+    $id = ""
+    if ($InputText -match 'id=(\d+)') { $id = $Matches[1] }
+    elseif ($InputText.Trim() -match '^(\d{6,15})$') { $id = $Matches[1] }
+
+    if (-not $id) {
+        $msg = if ($script:Config.Language -eq "FR") { "Colle une URL Steam Workshop valide (ex: https://steamcommunity.com/sharedfiles/filedetails/?id=123456789) ou un ID numérique." } else { "Please paste a valid Steam Workshop URL (e.g. https://steamcommunity.com/sharedfiles/filedetails/?id=123456789) or numeric ID." }
+        [System.Windows.MessageBox]::Show($msg, "Workshop", "OK", "Warning") | Out-Null
+        return
+    }
+
+    $steamCmdDir = Join-Path $PSScriptRoot "_Tools\steamcmd"
+    $steamCmdExe = Join-Path $steamCmdDir "steamcmd.exe"
+
+    if (-not (Test-Path -LiteralPath $steamCmdExe)) {
+        $ask = if ($script:Config.Language -eq "FR") { "SteamCMD (outil officiel Valve, ~2 Mo) est requis pour télécharger depuis le Workshop.`r`nLe télécharger automatiquement dans _Tools\steamcmd ?" } else { "SteamCMD (official Valve CLI tool, ~2 MB) is required to download from Steam Workshop.`r`nDownload it automatically into _Tools\steamcmd?" }
+        if ([System.Windows.MessageBox]::Show($ask, "SteamCMD", "YesNo", "Question") -ne "Yes") { return }
+
+        try {
+            New-Item -ItemType Directory -Path $steamCmdDir -Force | Out-Null
+            $scZip = Join-Path $steamCmdDir "steamcmd.zip"
+            Write-Log "Downloading SteamCMD..."
+            Invoke-WebRequest -Uri "https://steamcdn-a.akamaihd.net/client/installer/steamcmd.zip" -OutFile $scZip -UseBasicParsing -ErrorAction Stop
+            [System.IO.Compression.ZipFile]::ExtractToDirectory($scZip, $steamCmdDir)
+            Remove-Item -LiteralPath $scZip -Force -ErrorAction SilentlyContinue
+            Write-Log "SteamCMD installed."
+        } catch {
+            Write-Log "SteamCMD download failed: $($_.Exception.Message)"
+            [System.Windows.MessageBox]::Show("SteamCMD download failed: $($_.Exception.Message)", "Error", "OK", "Error") | Out-Null
+            return
+        }
+    }
+
+    Write-Log "SteamCMD: downloading Workshop item $id (App 644930)..."
+    try {
+        $proc = Start-Process -FilePath $steamCmdExe -ArgumentList "+login anonymous +workshop_download_item 644930 $id +quit" -WorkingDirectory $steamCmdDir -Wait -PassThru -WindowStyle Minimized
+
+        $dlFolder = Join-Path $steamCmdDir "steamapps\workshop\content\644930\$id"
+        if (-not (Test-Path -LiteralPath $dlFolder)) {
+            $failMsg = if ($script:Config.Language -eq "FR") { "Le téléchargement anonyme SteamCMD n'a rien récupéré pour l'ID $id (Valve restreint parfois l'accès anonyme sur TAB).`r`nUtilise 'Importer local (.zip / .zxsav)' comme plan B." } else { "SteamCMD anonymous download returned no files for ID $id (Valve sometimes restricts anonymous downloads for TAB).`r`nUse 'Import Local (.zip / .zxsav)' as a fallback." }
+            Write-Log "Workshop ID $id not downloaded (anonymous access restricted or invalid ID)."
+            [System.Windows.MessageBox]::Show($failMsg, "Workshop", "OK", "Warning") | Out-Null
+            return
+        }
+
+        $mapsDir = Get-CustomLevelsDir
+        if (-not (Test-Path -LiteralPath $mapsDir)) { New-Item -ItemType Directory -Path $mapsDir -Force | Out-Null }
+
+        $files = Get-ChildItem -LiteralPath $dlFolder -File -Recurse
+        $copied = 0
+        foreach ($f in $files) {
+            Copy-Item -LiteralPath $f.FullName -Destination (Join-Path $mapsDir $f.Name) -Force
+            $copied++
+        }
+        Write-Log "Workshop map $id imported: $copied file(s) copied to CustomLevels."
+        Refresh-CustomMapsList
+        [System.Windows.MessageBox]::Show("Custom map imported ($copied files copied to CustomLevels)!", "Workshop", "OK", "Information") | Out-Null
+    } catch {
+        Write-Log "Workshop download error: $($_.Exception.Message)"
+    }
+}
+
+function Invoke-ImportLocalMap {
+    $ofd = New-Object System.Windows.Forms.OpenFileDialog
+    $ofd.Multiselect = $true
+    $ofd.Filter = "TAB Custom Maps (*.zip;*.zxsav;*.zxcheck)|*.zip;*.zxsav;*.zxcheck|All files (*.*)|*.*"
+    if ($ofd.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { return }
+
+    $mapsDir = Get-CustomLevelsDir
+    if (-not (Test-Path -LiteralPath $mapsDir)) { New-Item -ItemType Directory -Path $mapsDir -Force | Out-Null }
+
+    $count = 0
+    foreach ($file in $ofd.FileNames) {
+        $ext = [System.IO.Path]::GetExtension($file).ToLower()
+        if ($ext -eq ".zip") {
+            $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("TAB_Map_" + [Guid]::NewGuid().ToString("N"))
+            try {
+                [System.IO.Compression.ZipFile]::ExtractToDirectory($file, $tmp)
+                $extracted = Get-ChildItem -LiteralPath $tmp -File -Recurse | Where-Object { $_.Extension -in ".zxsav", ".zxcheck", ".dxlevel", ".png", ".jpg", ".txt" }
+                foreach ($ef in $extracted) {
+                    Copy-Item -LiteralPath $ef.FullName -Destination (Join-Path $mapsDir $ef.Name) -Force
+                    $count++
+                }
+            } finally {
+                if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+            }
+        } else {
+            Copy-Item -LiteralPath $file -Destination (Join-Path $mapsDir ([System.IO.Path]::GetFileName($file))) -Force
+            $count++
+        }
+    }
+    Write-Log "Local map import: $count file(s) installed in CustomLevels."
+    Refresh-CustomMapsList
+}
+
+# ==============================================================================
+# DATA LOADERS (SAVES / HISTORY / RECYCLE BIN)
 # ==============================================================================
 function Refresh-SavesList {
     Update-GameStatus
-    $TxtSavesPath.Text = "Dossier : $($script:SavesDir)"
+    $TxtSavesPath.Text = "$(T 'FolderPrefix') $($script:SavesDir)"
+    $isFr = ($script:Config.Language -eq "FR")
 
     $rows = New-Object System.Collections.ObjectModel.ObservableCollection[Object]
-    if (-not (Test-Path -LiteralPath $script:SavesDir)) {
-        Write-Log "ERREUR : Dossier introuvable ($($script:SavesDir))"
-        $DgSaves.ItemsSource = $rows
-        return
-    }
+    if (-not (Test-Path -LiteralPath $script:SavesDir)) { $DgSaves.ItemsSource = $rows; return }
 
     $files = Get-ChildItem -LiteralPath $script:SavesDir -File -ErrorAction SilentlyContinue | Where-Object {
         $_.Extension -in ".zxsav", ".zxcampaign"
@@ -1052,42 +2022,31 @@ function Refresh-SavesList {
         $dateStr = $f.LastWriteTime.ToString("dd/MM/yyyy HH:mm")
         $chkPath = Join-Path $script:SavesDir ($f.BaseName + ".zxcheck")
         $hasChk  = Test-Path -LiteralPath $chkPath
-        $chkText = if ($hasChk) { "OK ($((Get-Item -LiteralPath $chkPath).Length) o)" } else { "MANQUANT !" }
+        $chkText = if ($hasChk) { "OK ($((Get-Item -LiteralPath $chkPath).Length) B)" } else { "MISSING!" }
 
         $zipTest = Test-TabArchive -FilePath $f.FullName
-        $zipText = if ($zipTest.Valid) { "Valide ($($zipTest.Entries.Count) élém.)" } else { "CORROMPUE" }
+        $zipText = if ($zipTest.Valid) { "Valid ($($zipTest.Entries.Count))" } else { "CORRUPTED" }
 
-        $diag  = ""
-        $color = "#E6EDF3"
+        $diag  = ""; $color = "#E6EDF3"
         if (-not $zipTest.Valid -or -not $hasChk) {
-            $diag  = if (-not $hasChk) { "Paire .zxcheck manquante" } else { "Archive corrompue" }
+            $diag  = if (-not $hasChk) { $(if ($isFr) { "Paire .zxcheck manquante" } else { "Missing .zxcheck pair" }) } else { $(if ($isFr) { "Archive corrompue" } else { "Corrupted archive" }) }
             $color = "#F85149"
-        }
-        elseif ($f.Extension -eq ".zxcampaign") {
-            $diag  = "Carte de campagne (~)"
+        } elseif ($f.Extension -eq ".zxcampaign") {
+            $diag  = if ($isFr) { "Carte de campagne (~)" } else { "Campaign Map (~)" }
             $color = "#D2A8FF"
-        }
-        elseif ($sizeKB -lt $script:Config.MinKB) {
-            $diag  = "Petite taille (défaite ou carte)"
+        } elseif ($sizeKB -lt $script:Config.MinKB) {
+            $diag  = if ($isFr) { "Petite taille (défaite ou carte)" } else { "Small size (defeat or map)" }
             $color = "#E3B341"
-        }
-        else {
-            $diag  = if ($f.BaseName -match '_Backup$') { "Backup mission valide" } else { "Mission en cours valide" }
+        } else {
+            $diag  = if ($f.BaseName -match '_Backup$') { $(if ($isFr) { "Backup mission valide" } else { "Valid mission backup" }) } else { $(if ($isFr) { "Mission en cours valide" } else { "Valid active mission" }) }
             $color = "#56D364"
         }
 
         $rows.Add([PSCustomObject]@{
-            Name        = $f.Name
-            FullPath    = $f.FullName
-            SizeText    = "$sizeKB Ko"
-            DateText    = $dateStr
-            CheckText   = $chkText
-            ZipText     = $zipText
-            DiagText    = $diag
-            StatusColor = $color
+            Name = $f.Name; FullPath = $f.FullName; SizeText = "$sizeKB KB"; DateText = $dateStr
+            CheckText = $chkText; ZipText = $zipText; DiagText = $diag; StatusColor = $color
         })
     }
-
     $DgSaves.ItemsSource = $rows
 }
 
@@ -1102,30 +2061,22 @@ function Refresh-HistoryList {
             $parentDir  = Split-Path -Path $f.FullName -Parent
             $folderName = Split-Path -Path $parentDir -Leaf
             $isAuto     = ($parentDir -like "*\_Backups_TAB\Auto\*")
-            $typeText   = if ($isAuto) { "Auto-Backup" } else { "Manuel / Sécu" }
+            $typeText   = if ($isAuto) { "Auto-Backup" } else { "Manual" }
             $typeColor  = if ($isAuto) { "#56D364" } else { "#58A6FF" }
             $sizeKB     = [math]::Round($f.Length / 1KB, 1)
-
-            $noteFile = Join-Path $parentDir "note.txt"
-            $noteText = if (Test-Path -LiteralPath $noteFile) { (Get-Content -LiteralPath $noteFile -Raw -Encoding UTF8).Trim() } else { "" }
+            $noteFile   = Join-Path $parentDir "note.txt"
+            $noteText   = if (Test-Path -LiteralPath $noteFile) { (Get-Content -LiteralPath $noteFile -Raw -Encoding UTF8).Trim() } else { "" }
 
             $rows.Add([PSCustomObject]@{
-                DateText   = $f.LastWriteTime.ToString("dd/MM/yyyy HH:mm:ss")
-                TypeText   = $typeText
-                TypeColor  = $typeColor
-                FileName   = $f.Name
-                SizeText   = "$sizeKB Ko"
-                NoteText   = $noteText
-                FolderName = $folderName
-                FullPath   = $f.FullName
-                ParentDir  = $parentDir
-                BaseName   = $f.BaseName
+                DateText = $f.LastWriteTime.ToString("dd/MM/yyyy HH:mm:ss"); TypeText = $typeText; TypeColor = $typeColor
+                FileName = $f.Name; SizeText = "$sizeKB KB"; NoteText = $noteText
+                FolderName = $folderName; FullPath = $f.FullName; ParentDir = $parentDir; BaseName = $f.BaseName
             })
         }
     }
-
+    $script:HistoryCount = $rows.Count
     $DgHistory.ItemsSource = $rows
-    $NavHistory.Content = "  Auto-Backup & Historique ($($rows.Count))"
+    $NavHistory.Content = "$(T 'NavHistory') ($($rows.Count))"
 }
 
 function Refresh-RecycleBinList {
@@ -1141,39 +2092,30 @@ function Refresh-RecycleBinList {
                 if ($ext -notin ".zxsav", ".zxcheck", ".zxcampaign") { continue }
 
                 $origName = $item.Name
-                if (-not $origName.ToLower().EndsWith($ext)) { $origFileName = $origName + $ext } else { $origFileName = $origName }
-
-                $deletedDate = $recycleBin.GetDetailsOf($item, 2)
-                $fileObj     = Get-Item -LiteralPath $actualPath -Force -ErrorAction SilentlyContinue
-                $lengthBytes = if ($fileObj) { $fileObj.Length } else { 0 }
-                $lastWrite   = if ($fileObj) { $fileObj.LastWriteTime.ToString("dd/MM/yyyy HH:mm") } else { "Inconnue" }
-                $sizeText    = if ($ext -eq ".zxcheck") { "$lengthBytes o" } else { "$([math]::Round($lengthBytes / 1KB, 1)) Ko" }
-
-                $zipInfo = "Fichier .zxcheck"
+                $origFileName = if (-not $origName.ToLower().EndsWith($ext)) { $origName + $ext } else { $origName }
+                $deletedDate  = $recycleBin.GetDetailsOf($item, 2)
+                $fileObj      = Get-Item -LiteralPath $actualPath -Force -ErrorAction SilentlyContinue
+                $lengthBytes  = if ($fileObj) { $fileObj.Length } else { 0 }
+                $lastWrite    = if ($fileObj) { $fileObj.LastWriteTime.ToString("dd/MM/yyyy HH:mm") } else { "?" }
+                $sizeText     = if ($ext -eq ".zxcheck") { "$lengthBytes B" } else { "$([math]::Round($lengthBytes / 1KB, 1)) KB" }
+                $zipInfo      = ".zxcheck"
                 if ($ext -in ".zxsav", ".zxcampaign") {
                     $test = Test-TabArchive -FilePath $actualPath
-                    $zipInfo = if ($test.Valid) { "Valide ($($test.Entries.Count) élém.)" } else { "CORROMPUE" }
+                    $zipInfo = if ($test.Valid) { "Valid ($($test.Entries.Count))" } else { "CORRUPTED" }
                 }
-
                 $rows.Add([PSCustomObject]@{
-                    IsSelected       = $false
-                    OriginalFileName = $origFileName
-                    SizeText         = $sizeText
-                    LastWriteTime    = $lastWrite
-                    DeletedDate      = $deletedDate
-                    ZipInfo          = $zipInfo
-                    ActualPath       = $actualPath
+                    IsSelected = $false; OriginalFileName = $origFileName; SizeText = $sizeText
+                    LastWriteTime = $lastWrite; DeletedDate = $deletedDate; ZipInfo = $zipInfo; ActualPath = $actualPath
                 })
             }
         }
-    }
-    catch { Write-Log "Erreur lecture Corbeille : $($_.Exception.Message)" }
-
+    } catch { }
+    $script:BinCount = $rows.Count
     $DgBin.ItemsSource = $rows
-    $NavBin.Content = "  Corbeille ($($rows.Count))"
+    $NavBin.Content = "$(T 'NavBin') ($($rows.Count))"
 }
 
-# --- Contrôle Auto-Backup ---
+# --- Auto-Backup Control ---
 function Start-AutoBackup {
     if ($script:Watching) { return }
     $script:LastWrites = @{}
@@ -1183,35 +2125,47 @@ function Start-AutoBackup {
 
     $script:Watching = $true
     $backupTimer.Start()
-    $BtnToggleWatch.Content = "Arrêter l'Auto-Backup"
-    $BtnToggleWatch.Background = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#DA3633")
-    $TxtWatchState.Text = "ACTIF (scan toutes les 5s)"
-    $TxtWatchState.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#56D364")
-    $TxtSidebarWatch.Text = "ACTIF (protection en cours)"
+    $BtnToggleWatch.Content     = T "BtnStopWatch"
+    $BtnToggleWatch.Background  = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#DA3633")
+    $TxtWatchState.Text         = T "WatchStateActive"
+    $TxtWatchState.Foreground   = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#56D364")
+    $TxtSidebarWatch.Text       = T "WatchActiveSide"
     $TxtSidebarWatch.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#56D364")
-    Write-Log "Surveillance Auto-Backup démarrée."
+    Write-Log "Auto-Backup started."
 }
 
 function Stop-AutoBackup {
     if (-not $script:Watching) { return }
     $script:Watching = $false
     $backupTimer.Stop()
-    $BtnToggleWatch.Content = "Démarrer l'Auto-Backup"
-    $BtnToggleWatch.Background = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#238636")
-    $TxtWatchState.Text = "État : Arrêté"
-    $TxtWatchState.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#8B949E")
-    $TxtSidebarWatch.Text = "Arrêté"
+    $BtnToggleWatch.Content     = T "BtnStartWatch"
+    $BtnToggleWatch.Background  = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#238636")
+    $TxtWatchState.Text         = T "WatchStateStopped"
+    $TxtWatchState.Foreground   = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#8B949E")
+    $TxtSidebarWatch.Text       = T "WatchStopped"
     $TxtSidebarWatch.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#8B949E")
-    Write-Log "Surveillance Auto-Backup arrêtée."
+    Write-Log "Auto-Backup stopped."
 }
 
 # ==============================================================================
-# ÉVÉNEMENTS NAVIGATION & ACTIONS
+# EVENTS
 # ==============================================================================
 $NavSaves.Add_Click({ Set-ActivePage "Saves" })
 $NavHistory.Add_Click({ Refresh-HistoryList; Set-ActivePage "History" })
+$NavMaps.Add_Click({ Refresh-CustomMapsList; Set-ActivePage "Maps" })
 $NavBin.Add_Click({ Set-ActivePage "Bin" })
 $NavSettings.Add_Click({ Update-SettingsUI; Set-ActivePage "Settings" })
+
+$BtnUpdateBadge.Add_Click({
+    if ($script:PendingUpdate -and $script:PendingUpdate.Url) {
+        $msg = (T "UpdateAvailMsg") -f $script:PendingUpdate.Version, $script:AppVersion
+        if ([System.Windows.MessageBox]::Show($msg, (T "UpdateAvailTitle"), "YesNo", "Information") -eq "Yes") {
+            Invoke-ApplyUpdate -DownloadUrl $script:PendingUpdate.Url -NewVersion $script:PendingUpdate.Version
+        }
+    } else {
+        Check-GitHubUpdate
+    }
+})
 
 $BtnLaunchGame.Add_Click({ Invoke-LaunchGame })
 $miLaunch.Add_Click({ Invoke-LaunchGame })
@@ -1220,18 +2174,15 @@ $miKill.Add_Click({ Invoke-KillGame })
 $BtnHideToTray.Add_Click({ Hide-ToTray })
 
 $miBackup.Add_Click({
-    Invoke-SafetyBackup -Label "Manuel" | Out-Null
+    Invoke-SafetyBackup -Label "Manual" | Out-Null
     Refresh-HistoryList
-    $notifyIcon.ShowBalloonTip(2500, "Backup manuel créé", "Tes sauvegardes ont été mises à l'abri.", [System.Windows.Forms.ToolTipIcon]::Info)
+    $notifyIcon.ShowBalloonTip(2500, "TAB Save Manager", "Manual backup created.", [System.Windows.Forms.ToolTipIcon]::Info)
 })
 
 $BtnRefresh.Add_Click({
-    Refresh-SavesList
-    Refresh-HistoryList
-    Refresh-RecycleBinList
+    Refresh-SavesList; Refresh-HistoryList; Refresh-CustomMapsList; Refresh-RecycleBinList
     if (-not $script:GameExePath) { $script:GameExePath = Find-GameExe }
     Update-SettingsUI
-    Write-Log "Interface actualisée."
 })
 
 $BtnOpenDir.Add_Click({ if (Test-Path -LiteralPath $script:SavesDir) { Start-Process explorer.exe $script:SavesDir } })
@@ -1241,252 +2192,242 @@ $BtnOpenBackups.Add_Click({
 })
 $BtnOpenAppDir.Add_Click({ Start-Process explorer.exe $PSScriptRoot })
 
+# Custom Maps Events
+$BtnOpenWorkshop.Add_Click({ Start-Process "https://steamcommunity.com/app/644930/workshop/" })
+$BtnDownloadWorkshop.Add_Click({ Invoke-DownloadWorkshopMap -InputText $TxtWorkshopUrl.Text })
+$BtnImportLocalMap.Add_Click({ Invoke-ImportLocalMap })
+$BtnRefreshMaps.Add_Click({ Refresh-CustomMapsList })
+$BtnOpenMapsDir.Add_Click({
+    $d = Get-CustomLevelsDir
+    if (-not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }
+    Start-Process explorer.exe $d
+})
+$BtnDeleteMap.Add_Click({
+    $sel = $DgMaps.SelectedItem; if (-not $sel) { return }
+    if ([System.Windows.MessageBox]::Show("Delete custom map '$($sel.Name)'?", "Confirm", "YesNo", "Warning") -ne "Yes") { return }
+    Remove-Item -LiteralPath $sel.FullPath -Force -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $sel.CheckPath) { Remove-Item -LiteralPath $sel.CheckPath -Force -ErrorAction SilentlyContinue }
+    Write-Log "Custom map deleted: $($sel.Name)"
+    Refresh-CustomMapsList
+})
+
+# Saves Events
 $BtnManualBackup.Add_Click({
-    $note = Show-NoteDialog -CurrentNote "" -TitleText "Sauvegarde manuelle — Ajouter une note (optionnel)"
+    $note = Show-NoteDialog -CurrentNote "" -TitleText (T "CardManualTitle")
     if ($null -eq $note) { return }
-    Invoke-SafetyBackup -Label "Manuel" -Note $note | Out-Null
+    Invoke-SafetyBackup -Label "Manual" -Note $note | Out-Null
     Refresh-HistoryList
-    [System.Windows.MessageBox]::Show("Sauvegarde manuelle créée ! Tu peux la restaurer en 1 clic dans 'Auto-Backup & Historique'.", "Sauvegarde créée", "OK", "Information") | Out-Null
 })
 
 function Get-SelectedProfile {
     $sel = $DgSaves.SelectedItem
-    if (-not $sel) {
-        [System.Windows.MessageBox]::Show("Clique d'abord sur une ligne dans le tableau des sauvegardes.", "Sélection requise", "OK", "Information") | Out-Null
-        return $null
-    }
+    if (-not $sel) { [System.Windows.MessageBox]::Show("Select a save row first.", "Selection", "OK", "Information") | Out-Null; return $null }
     return (Get-ProfileNameFromFile $sel.Name)
 }
 
 $BtnSyncBackup.Add_Click({
-    $p = Get-SelectedProfile
-    if (-not $p) { return }
-    $mainSav = Join-Path $script:SavesDir "$p.zxsav"
-    $mainChk = Join-Path $script:SavesDir "$p.zxcheck"
-    if (-not (Test-Path -LiteralPath $mainSav) -or -not (Test-Path -LiteralPath $mainChk)) {
-        [System.Windows.MessageBox]::Show("Fichiers principaux $p.zxsav / .zxcheck introuvables.", "Erreur", "OK", "Error") | Out-Null
-        return
-    }
-    Invoke-SafetyBackup -Label "Avant_Reparation" | Out-Null
+    $p = Get-SelectedProfile; if (-not $p) { return }
+    $mainSav = Join-Path $script:SavesDir "$p.zxsav"; $mainChk = Join-Path $script:SavesDir "$p.zxcheck"
+    if (-not (Test-Path -LiteralPath $mainSav) -or -not (Test-Path -LiteralPath $mainChk)) { return }
+    Invoke-SafetyBackup -Label "Before_Repair" | Out-Null
     Copy-Item -LiteralPath $mainSav -Destination (Join-Path $script:SavesDir "${p}_Backup.zxsav") -Force
     Copy-Item -LiteralPath $mainChk -Destination (Join-Path $script:SavesDir "${p}_Backup.zxcheck") -Force
-    Write-Log "Paire ${p}_Backup recréée à l'identique."
+    Write-Log "Recreated ${p}_Backup pair."
     Refresh-SavesList; Refresh-HistoryList
 })
 
 $BtnRestoreBackup.Add_Click({
-    $p = Get-SelectedProfile
-    if (-not $p) { return }
-    $bakSav = Join-Path $script:SavesDir "${p}_Backup.zxsav"
-    $bakChk = Join-Path $script:SavesDir "${p}_Backup.zxcheck"
+    $p = Get-SelectedProfile; if (-not $p) { return }
+    $bakSav = Join-Path $script:SavesDir "${p}_Backup.zxsav"; $bakChk = Join-Path $script:SavesDir "${p}_Backup.zxcheck"
     if (-not (Test-Path -LiteralPath $bakSav) -or -not (Test-Path -LiteralPath $bakChk)) {
-        [System.Windows.MessageBox]::Show("Aucun fichier _Backup trouvé pour '$p' dans Saves.`r`nVérifie l'onglet 'Auto-Backup & Historique' ou la 'Corbeille'.", "Aucun _Backup", "OK", "Warning") | Out-Null
+        [System.Windows.MessageBox]::Show("No _Backup found for '$p'. Check Auto-Backup & History or Recycle Bin.", "Not Found", "OK", "Warning") | Out-Null
         return
     }
-    $ans = [System.Windows.MessageBox]::Show("Annuler ta défaite pour '$p' en restaurant ${p}_Backup ?`r`n(Une copie de sécurité sera créée avant.)", "Confirmer", "YesNo", "Question")
-    if ($ans -ne "Yes") { return }
-    Invoke-SafetyBackup -Label "Avant_AnnulerDefaite" | Out-Null
+    if ([System.Windows.MessageBox]::Show("Restore '$p' from ${p}_Backup?", "Confirm", "YesNo", "Question") -ne "Yes") { return }
+    Invoke-SafetyBackup -Label "Before_UndoDefeat" | Out-Null
     Copy-Item -LiteralPath $bakSav -Destination (Join-Path $script:SavesDir "$p.zxsav") -Force
     Copy-Item -LiteralPath $bakChk -Destination (Join-Path $script:SavesDir "$p.zxcheck") -Force
-    Write-Log "Défaite annulée : '$p' restauré depuis _Backup."
+    Write-Log "Restored '$p' from _Backup."
     Refresh-SavesList; Refresh-HistoryList
 })
 
 $BtnRestoreCamp.Add_Click({
-    $p = Get-SelectedProfile
-    if (-not $p) { return }
-    $campSav = Join-Path $script:SavesDir "$p~.zxcampaign"
-    $campChk = Join-Path $script:SavesDir "$p~.zxcheck"
-    if (-not (Test-Path -LiteralPath $campSav) -or -not (Test-Path -LiteralPath $campChk)) {
-        [System.Windows.MessageBox]::Show("Fichiers de campagne $p~.zxcampaign / .zxcheck introuvables.", "Erreur", "OK", "Error") | Out-Null
-        return
-    }
-    $ans = [System.Windows.MessageBox]::Show("Appliquer le Plan B pour '$p' ?`r`nCela revient sur la carte de campagne juste avant la mission.", "Confirmer Plan B", "YesNo", "Question")
-    if ($ans -ne "Yes") { return }
-    Invoke-SafetyBackup -Label "Avant_PlanB" | Out-Null
+    $p = Get-SelectedProfile; if (-not $p) { return }
+    $campSav = Join-Path $script:SavesDir "$p~.zxcampaign"; $campChk = Join-Path $script:SavesDir "$p~.zxcheck"
+    if (-not (Test-Path -LiteralPath $campSav) -or -not (Test-Path -LiteralPath $campChk)) { return }
+    if ([System.Windows.MessageBox]::Show("Apply Plan B (Campaign Map) for '$p'?", "Confirm", "YesNo", "Question") -ne "Yes") { return }
+    Invoke-SafetyBackup -Label "Before_PlanB" | Out-Null
     Copy-Item -LiteralPath $campSav -Destination (Join-Path $script:SavesDir "$p.zxsav") -Force
     Copy-Item -LiteralPath $campChk -Destination (Join-Path $script:SavesDir "$p.zxcheck") -Force
     Copy-Item -LiteralPath $campSav -Destination (Join-Path $script:SavesDir "${p}_Backup.zxsav") -Force
     Copy-Item -LiteralPath $campChk -Destination (Join-Path $script:SavesDir "${p}_Backup.zxcheck") -Force
-    Write-Log "Plan B appliqué : '$p' restauré sur la carte de campagne."
+    Write-Log "Plan B applied for '$p'."
     Refresh-SavesList; Refresh-HistoryList
 })
 
-# --- Actions Historique (Restaurer / Note / Supprimer) ---
+# History Events
 $BtnRefreshHistory.Add_Click({ Refresh-HistoryList })
-
 $BtnRestoreHistory.Add_Click({
-    $sel = $DgHistory.SelectedItem
-    if (-not $sel) {
-        [System.Windows.MessageBox]::Show("Sélectionne d'abord une sauvegarde dans le tableau d'historique.", "Sélection requise", "OK", "Information") | Out-Null
-        return
-    }
-    $srcSav = $sel.FullPath
-    $srcChk = Join-Path $sel.ParentDir ($sel.BaseName + ".zxcheck")
-    if (-not (Test-Path -LiteralPath $srcChk)) {
-        [System.Windows.MessageBox]::Show("Le fichier .zxcheck associé est introuvable dans ce backup.", "Paire incomplète", "OK", "Error") | Out-Null
-        return
-    }
-    $ans = [System.Windows.MessageBox]::Show("Restaurer '$($sel.FileName)' du $($sel.DateText) ($($sel.SizeText)) dans Saves ?", "Restaurer depuis l'historique", "YesNo", "Question")
-    if ($ans -ne "Yes") { return }
-
-    Invoke-SafetyBackup -Label "Avant_RestoreHistorique" | Out-Null
+    $sel = $DgHistory.SelectedItem; if (-not $sel) { return }
+    $srcSav = $sel.FullPath; $srcChk = Join-Path $sel.ParentDir ($sel.BaseName + ".zxcheck")
+    if (-not (Test-Path -LiteralPath $srcChk)) { return }
+    if ([System.Windows.MessageBox]::Show("Restore '$($sel.FileName)' ($($sel.DateText))?", "Confirm", "YesNo", "Question") -ne "Yes") { return }
+    Invoke-SafetyBackup -Label "Before_HistoryRestore" | Out-Null
     $p = $sel.BaseName
     Copy-Item -LiteralPath $srcSav -Destination (Join-Path $script:SavesDir "$p.zxsav") -Force
     Copy-Item -LiteralPath $srcChk -Destination (Join-Path $script:SavesDir "$p.zxcheck") -Force
     Copy-Item -LiteralPath $srcSav -Destination (Join-Path $script:SavesDir "${p}_Backup.zxsav") -Force
     Copy-Item -LiteralPath $srcChk -Destination (Join-Path $script:SavesDir "${p}_Backup.zxcheck") -Force
-    Write-Log "Restauration 1 clic réussie : '$($sel.FileName)' ($($sel.DateText))."
+    Write-Log "Restored '$($sel.FileName)' from history."
     Refresh-SavesList; Refresh-HistoryList
-    [System.Windows.MessageBox]::Show("Sauvegarde restaurée ! Tu peux cliquer sur 'Lancer le jeu'.", "Restauration réussie", "OK", "Information") | Out-Null
 })
-
 $BtnEditNote.Add_Click({
-    $sel = $DgHistory.SelectedItem
-    if (-not $sel) {
-        [System.Windows.MessageBox]::Show("Sélectionne d'abord un backup dans la liste.", "Sélection requise", "OK", "Information") | Out-Null
-        return
-    }
-    $newNote = Show-NoteDialog -CurrentNote $sel.NoteText -TitleText "Modifier la note du backup"
+    $sel = $DgHistory.SelectedItem; if (-not $sel) { return }
+    $newNote = Show-NoteDialog -CurrentNote $sel.NoteText -TitleText (T "BtnEditNote")
     if ($null -eq $newNote) { return }
     $noteFile = Join-Path $sel.ParentDir "note.txt"
     if ([string]::IsNullOrWhiteSpace($newNote)) {
         if (Test-Path -LiteralPath $noteFile) { Remove-Item -LiteralPath $noteFile -Force -ErrorAction SilentlyContinue }
-    } else {
-        Set-Content -LiteralPath $noteFile -Value $newNote -Encoding UTF8
-    }
-    Write-Log "Note mise à jour sur $($sel.FolderName)."
+    } else { Set-Content -LiteralPath $noteFile -Value $newNote -Encoding UTF8 }
+    Refresh-HistoryList
+})
+$BtnDeleteBackup.Add_Click({
+    $sel = $DgHistory.SelectedItem; if (-not $sel) { return }
+    if ([System.Windows.MessageBox]::Show("Delete backup '$($sel.FolderName)'?", "Confirm", "YesNo", "Warning") -ne "Yes") { return }
+    Remove-Item -LiteralPath $sel.ParentDir -Recurse -Force -ErrorAction SilentlyContinue
     Refresh-HistoryList
 })
 
-$BtnDeleteBackup.Add_Click({
-    $sel = $DgHistory.SelectedItem
-    if (-not $sel) {
-        [System.Windows.MessageBox]::Show("Sélectionne d'abord un backup à supprimer.", "Sélection requise", "OK", "Information") | Out-Null
-        return
-    }
-    $ans = [System.Windows.MessageBox]::Show("Supprimer définitivement le dossier de backup '$($sel.FolderName)' ?", "Confirmer la suppression", "YesNo", "Warning")
-    if ($ans -ne "Yes") { return }
-    try {
-        Remove-Item -LiteralPath $sel.ParentDir -Recurse -Force -ErrorAction Stop
-        Write-Log "Backup supprimé : $($sel.FolderName)"
-        Refresh-HistoryList
-    }
-    catch { Write-Log "Erreur suppression backup : $($_.Exception.Message)" }
-})
-
-# --- Corbeille ---
+# Bin Events
 $BtnScanBin.Add_Click({ Refresh-RecycleBinList })
 $BtnToggleAllBin.Add_Click({
-    $items = $DgBin.ItemsSource
-    if (-not $items) { return }
-    $anyUnchecked = $false
-    foreach ($it in $items) { if (-not $it.IsSelected) { $anyUnchecked = $true; break } }
-    foreach ($it in $items) { $it.IsSelected = $anyUnchecked }
+    $items = $DgBin.ItemsSource; if (-not $items) { return }
+    $any = $false; foreach ($it in $items) { if (-not $it.IsSelected) { $any = $true; break } }
+    foreach ($it in $items) { $it.IsSelected = $any }
     $DgBin.Items.Refresh()
 })
 $BtnRestoreBin.Add_Click({
     $items = @($DgBin.ItemsSource | Where-Object { $_.IsSelected })
-    if ($items.Count -eq 0) {
-        [System.Windows.MessageBox]::Show("Coche au moins un fichier à restaurer.", "Aucun fichier coché", "OK", "Information") | Out-Null
-        return
-    }
-    $ans = [System.Windows.MessageBox]::Show("Restaurer $($items.Count) fichier(s) depuis la Corbeille vers Saves ?", "Confirmer", "YesNo", "Question")
-    if ($ans -ne "Yes") { return }
-    Invoke-SafetyBackup -Label "Avant_RestoreCorbeille" | Out-Null
+    if ($items.Count -eq 0) { return }
+    Invoke-SafetyBackup -Label "Before_BinRestore" | Out-Null
     foreach ($it in $items) {
         $destPath = Join-Path $script:SavesDir $it.OriginalFileName
-        try {
-            Copy-Item -LiteralPath $it.ActualPath -Destination $destPath -Force
-            (Get-Item -LiteralPath $destPath -Force).Attributes = 'Normal'
-            Write-Log "Restauré depuis la Corbeille : $($it.OriginalFileName)"
-        }
-        catch { Write-Log "Échec restauration $($it.OriginalFileName) : $($_.Exception.Message)" }
+        Copy-Item -LiteralPath $it.ActualPath -Destination $destPath -Force -ErrorAction SilentlyContinue
+        if (Test-Path -LiteralPath $destPath) { (Get-Item -LiteralPath $destPath -Force).Attributes = 'Normal' }
     }
     Refresh-SavesList; Refresh-HistoryList
 })
 
-# --- Événements Paramètres ---
+# Settings Events
+$CmbLanguage.Add_SelectionChanged({
+    $selItem = $CmbLanguage.SelectedItem
+    if ($selItem -and $selItem.Tag) {
+        $newLang = [string]$selItem.Tag
+        if ($newLang -ne $script:Config.Language) {
+            $script:Config.Language = $newLang; Save-Config; Apply-Language; Refresh-SavesList
+        }
+    }
+})
+
+$CmbTheme.Add_SelectionChanged({
+    $selItem = $CmbTheme.SelectedItem
+    if ($selItem -and $selItem.Tag) {
+        $newTheme = [string]$selItem.Tag
+        if ($newTheme -ne $script:Config.Theme) {
+            $script:Config.Theme = $newTheme; Save-Config; Apply-Theme $newTheme
+        }
+    }
+})
+
+$ChkCheckUpdates.Add_Click({ $script:Config.CheckUpdates = [bool]$ChkCheckUpdates.IsChecked; Save-Config })
+$BtnCheckUpdateNow.Add_Click({ Check-GitHubUpdate })
 $ChkLaunchWithGame.Add_Click({ Set-LaunchWithGame -Enable ([bool]$ChkLaunchWithGame.IsChecked); Update-SettingsUI })
 $ChkStartInTray.Add_Click({ $script:Config.StartInTray = [bool]$ChkStartInTray.IsChecked; Save-Config })
 $ChkAutoStartBackup.Add_Click({ $script:Config.AutoStartBackup = [bool]$ChkAutoStartBackup.IsChecked; Save-Config })
 $ChkNotifyOnAutoBackup.Add_Click({ $script:Config.NotifyOnAutoBackup = [bool]$ChkNotifyOnAutoBackup.IsChecked; Save-Config })
 $ChkCloseAfterGame.Add_Click({ $script:Config.CloseAfterGame = [bool]$ChkCloseAfterGame.IsChecked; Save-Config })
 
+$ChkPermHealthBars.Add_Click({
+    $script:Config.PermanentHealthBars = [bool]$ChkPermHealthBars.IsChecked
+    Save-Config
+    if (-not $script:Config.PermanentHealthBars) { Release-HealthBarKey }
+    Update-SettingsUI
+    Write-Log ("Permanent Health Bars: " + $(if ($script:Config.PermanentHealthBars) { "ON ($($script:Config.HealthBarKey))" } else { "OFF" }))
+})
+
+$CmbHealthBarKey.Add_SelectionChanged({
+    $selItem = $CmbHealthBarKey.SelectedItem
+    if ($selItem -and $selItem.Tag) {
+        $newKey = [string]$selItem.Tag
+        if ($newKey -ne $script:Config.HealthBarKey) {
+            Release-HealthBarKey
+            $script:Config.HealthBarKey = $newKey
+            Save-Config
+            Write-Log "Health Bars key set to: $newKey"
+        }
+    }
+})
+
+$miHealthBars.Add_Click({
+    $script:Config.PermanentHealthBars = -not $script:Config.PermanentHealthBars
+    Save-Config
+    if (-not $script:Config.PermanentHealthBars) { Release-HealthBarKey }
+    Update-SettingsUI
+    $stateStr = if ($script:Config.PermanentHealthBars) { "ON ($($script:Config.HealthBarKey))" } else { "OFF" }
+    Write-Log "Permanent Health Bars toggled from Tray: $stateStr"
+    $notifyIcon.ShowBalloonTip(2000, "TAB Save Manager", "Permanent Health Bars: $stateStr", [System.Windows.Forms.ToolTipIcon]::Info)
+})
+
 $BtnAutoDetectGame.Add_Click({
     $detected = Find-GameExe
     if ($detected) {
-        $script:GameExePath = $detected
-        $script:Config.GameExePath = $detected
-        Save-Config
-        Update-SettingsUI
-        Write-Log "Jeu détecté : $detected ($(Get-GameEditionLabel $detected))"
-    } else {
-        [System.Windows.MessageBox]::Show("TheyAreBillions.exe n'a pas été trouvé automatiquement.`r`nUtilise 'Parcourir...' pour le pointer, ou lance le jeu une fois pendant que l'outil est ouvert.", "Auto-détection", "OK", "Information") | Out-Null
+        $script:GameExePath = $detected; $script:Config.GameExePath = $detected
+        Save-Config; Update-SettingsUI; Write-Log "Detected game: $detected"
     }
 })
-
 $BtnBrowseGame.Add_Click({
     $ofd = New-Object System.Windows.Forms.OpenFileDialog
-    $ofd.Filter = "TheyAreBillions.exe|TheyAreBillions.exe|Exécutables (*.exe)|*.exe"
-    $ofd.Title  = "Sélectionner TheyAreBillions.exe (version GOG ou Steam)"
+    $ofd.Filter = "TheyAreBillions.exe|TheyAreBillions.exe|Executables (*.exe)|*.exe"
     if ($ofd.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
-        $script:GameExePath = $ofd.FileName
-        $script:Config.GameExePath = $script:GameExePath
-        Save-Config
-        Update-SettingsUI
-        Write-Log "Exécutable du jeu configuré : $($script:GameExePath)"
+        $script:GameExePath = $ofd.FileName; $script:Config.GameExePath = $script:GameExePath
+        Save-Config; Update-SettingsUI
     }
 })
-
 $BtnChangeDir.Add_Click({
     $fbd = New-Object System.Windows.Forms.FolderBrowserDialog
     $fbd.SelectedPath = $script:SavesDir
-    $fbd.Description = "Sélectionne le dossier Saves de They Are Billions"
     if ($fbd.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
-        $script:SavesDir = $fbd.SelectedPath
-        $script:Config.SavesDir = $script:SavesDir
-        Save-Config
-        Update-SettingsUI; Refresh-SavesList
+        $script:SavesDir = $fbd.SelectedPath; $script:Config.SavesDir = $script:SavesDir
+        Save-Config; Update-SettingsUI; Refresh-SavesList; Refresh-CustomMapsList
     }
 })
-
 $BtnSaveSettings.Add_Click({
     $vMin = 25; if ([int]::TryParse($TxtMinKB.Text, [ref]$vMin) -and $vMin -gt 0) { $script:Config.MinKB = $vMin }
     $vMax = 15; if ([int]::TryParse($TxtMaxKeep.Text, [ref]$vMax) -and $vMax -gt 0) { $script:Config.MaxKeep = $vMax }
-    Save-Config
-    Update-SettingsUI; Refresh-SavesList
-    Write-Log "Paramètres enregistrés."
-    [System.Windows.MessageBox]::Show("Paramètres enregistrés !", "Paramètres", "OK", "Information") | Out-Null
+    Save-Config; Update-SettingsUI; Refresh-SavesList; Write-Log "Settings saved."
 })
-
 $BtnResetSettings.Add_Click({
-    $ans = [System.Windows.MessageBox]::Show("Réinitialiser tous les paramètres par défaut ?", "Réinitialiser", "YesNo", "Question")
-    if ($ans -ne "Yes") { return }
     Set-LaunchWithGame -Enable $false
-    $script:SavesDir    = Get-InitialSavesDirectory
-    $script:GameExePath = Find-GameExe
-    $script:Config.SavesDir           = $script:SavesDir
-    $script:Config.GameExePath        = $script:GameExePath
-    $script:Config.MinKB              = 25
-    $script:Config.MaxKeep            = 15
-    $script:Config.AutoStartBackup    = $true
-    $script:Config.LaunchWithGame     = $false
-    $script:Config.CloseAfterGame     = $false
-    $script:Config.StartInTray        = $true
-    $script:Config.NotifyOnAutoBackup = $true
-    Save-Config
-    Update-SettingsUI; Refresh-SavesList
-    Write-Log "Paramètres réinitialisés par défaut."
+    $script:SavesDir = Get-InitialSavesDirectory; $script:GameExePath = Find-GameExe
+    $script:Config.Language = "EN"; $script:Config.Theme = "Steampunk"; $script:Config.CheckUpdates = $true
+    $script:Config.SavesDir = $script:SavesDir; $script:Config.GameExePath = $script:GameExePath
+    $script:Config.MinKB = 25; $script:Config.MaxKeep = 15
+    $script:Config.AutoStartBackup = $true; $script:Config.LaunchWithGame = $false
+    $script:Config.CloseAfterGame = $false; $script:Config.StartInTray = $true; $script:Config.NotifyOnAutoBackup = $true; $script:Config.PermanentHealthBars = $false; $script:Config.HealthBarKey = "F12"; Release-HealthBarKey
+    Save-Config; Apply-Theme $script:Config.Theme; Apply-Language; Refresh-SavesList
 })
 
-# --- Timer 1 : État du jeu en direct + Auto-détection GOG/Steam + Fermeture auto ---
+# --- Timers ---
 $statusTimer = New-Object System.Windows.Threading.DispatcherTimer
 $statusTimer.Interval = [TimeSpan]::FromSeconds(2)
 $statusTimer.Add_Tick({ Update-GameStatus })
 $statusTimer.Start()
 
-# --- Timer 2 : Auto-Backup toutes les 5 secondes ---
+$healthBarTimer = New-Object System.Windows.Threading.DispatcherTimer
+$healthBarTimer.Interval = [TimeSpan]::FromMilliseconds(700)
+$healthBarTimer.Add_Tick({ Sync-HealthBarKeyState })
+$healthBarTimer.Start()
+
 $backupTimer = New-Object System.Windows.Threading.DispatcherTimer
 $backupTimer.Interval = [TimeSpan]::FromSeconds(5)
 $backupTimer.Add_Tick({
@@ -1500,8 +2441,7 @@ $backupTimer.Add_Tick({
         $_.BaseName -notmatch '_Backup$'
     }
     foreach ($f in $savFiles) {
-        $key = $f.FullName
-        $mtime = $f.LastWriteTimeUtc.Ticks
+        $key = $f.FullName; $mtime = $f.LastWriteTimeUtc.Ticks
         if (-not $script:LastWrites.ContainsKey($key)) { $script:LastWrites[$key] = $mtime; continue }
         if ($script:LastWrites[$key] -ne $mtime) {
             $script:LastWrites[$key] = $mtime
@@ -1515,12 +2455,10 @@ $backupTimer.Add_Tick({
                     $chk = Join-Path $script:SavesDir ($f.BaseName + ".zxcheck")
                     if (Test-Path -LiteralPath $chk) { Copy-Item -LiteralPath $chk -Destination $slotDir -Force }
                     $sizeKB = [math]::Round($f.Length / 1KB, 1)
-                    Write-Log "Auto-Backup OK : $($f.Name) ($sizeKB Ko)"
-
+                    Write-Log "Auto-Backup OK: $($f.Name) ($sizeKB KB)"
                     if ($script:Config.NotifyOnAutoBackup) {
-                        $notifyIcon.ShowBalloonTip(2500, "Auto-Backup réussi", "$($f.Name) ($sizeKB Ko) mis à l'abri.", [System.Windows.Forms.ToolTipIcon]::Info)
+                        $notifyIcon.ShowBalloonTip(2500, "Auto-Backup OK", "$($f.Name) ($sizeKB KB)", [System.Windows.Forms.ToolTipIcon]::Info)
                     }
-
                     $oldDirs = Get-ChildItem -LiteralPath $autoDir -Directory | Sort-Object CreationTime -Descending | Select-Object -Skip $maxKeep
                     foreach ($od in $oldDirs) { Remove-Item -LiteralPath $od.FullName -Recurse -Force -ErrorAction SilentlyContinue }
                     Refresh-HistoryList
@@ -1530,55 +2468,45 @@ $backupTimer.Add_Tick({
     }
 })
 
-$BtnToggleWatch.Add_Click({
-    if (-not $script:Watching) { Start-AutoBackup } else { Stop-AutoBackup }
-})
+$BtnToggleWatch.Add_Click({ if (-not $script:Watching) { Start-AutoBackup } else { Stop-AutoBackup } })
 
 # ==============================================================================
-# INITIALISATION
+# INITIALIZATION & WPF LOOP
 # ==============================================================================
-Update-SettingsUI
+Apply-Theme $script:Config.Theme
+Apply-Language
 Refresh-SavesList
 Refresh-HistoryList
+Refresh-CustomMapsList
 Refresh-RecycleBinList
 
-if ($script:Config.AutoStartBackup) {
-    Start-AutoBackup
-}
+if ($script:Config.AutoStartBackup) { Start-AutoBackup }
 
-
+$updateCheckTimer = New-Object System.Windows.Threading.DispatcherTimer
+$updateCheckTimer.Interval = [TimeSpan]::FromSeconds(2)
+$updateCheckTimer.Add_Tick({
+    $updateCheckTimer.Stop()
+    if ($script:Config.CheckUpdates) { Check-GitHubUpdate -Silent }
+})
+$updateCheckTimer.Start()
 
 $app = [System.Windows.Application]::Current
-if (-not $app) {
-    $app = New-Object System.Windows.Application
-}
+if (-not $app) { $app = New-Object System.Windows.Application }
 $app.ShutdownMode = [System.Windows.ShutdownMode]::OnExplicitShutdown
 
-$window.Add_Closing({
-    param($s, $e)
-    if ($script:ForceExit) {
-        $app.Shutdown()
-    } else {
-        # Clic sur la croix X -> ferme proprement l'application
-        $app.Shutdown()
-    }
-})
+$window.Add_Closing({ param($s, $e); $app.Shutdown() })
 
 try {
     if ($AutoLaunched -and $script:Config.StartInTray) {
-        $notifyIcon.ShowBalloonTip(3000, "TAB Save Manager actif", "Protection Auto-Backup active en arrière-plan (clic droit sur l'icône zombie).", [System.Windows.Forms.ToolTipIcon]::Info)
+        $notifyIcon.ShowBalloonTip(3000, "TAB Save Manager", "Auto-Backup active in System Tray.", [System.Windows.Forms.ToolTipIcon]::Info)
     } else {
         $window.Show()
     }
     [void]$app.Run()
 }
 finally {
-    $statusTimer.Stop()
-    $backupTimer.Stop()
-    $notifyIcon.Visible = $false
-    $notifyIcon.Dispose()
-    if ($uiMutex) {
-        $uiMutex.ReleaseMutex()
-        $uiMutex.Dispose()
-    }
+    Release-HealthBarKey
+    $statusTimer.Stop(); $healthBarTimer.Stop(); $backupTimer.Stop(); $updateCheckTimer.Stop()
+    $notifyIcon.Visible = $false; $notifyIcon.Dispose()
+    if ($uiMutex) { $uiMutex.ReleaseMutex(); $uiMutex.Dispose() }
 }
