@@ -1,5 +1,5 @@
 ﻿# ==============================================================================
-# They Are Billions - Save Manager v1.3.1
+# They Are Billions - Save Manager v1.3.3
 # WPF Modern & Steampunk Theme | EN/FR | Custom Maps | GitHub Auto-Updater
 # Compatible Windows PowerShell 5.1+ & PowerShell 7+
 # ==============================================================================
@@ -8,7 +8,7 @@ param(
     [switch]$AutoLaunched
 )
 
-$script:AppVersion = "1.3.2"
+$script:AppVersion = "1.3.3"
 $script:GitHubRepo = "0Vendicator0/They-Are-Billions-Save-Manager"
 
 Add-Type -AssemblyName PresentationFramework
@@ -1516,17 +1516,27 @@ $miQuit   = $trayMenu.Items.Add("Quit")
 $notifyIcon.ContextMenuStrip = $trayMenu
 
 function Show-MainWindow {
-    $window.Show(); $window.WindowState = "Normal"; $window.Activate() | Out-Null
+    if ($script:IsClosing -or $script:WindowClosed) { return }
+    try {
+        if (-not $window.IsVisible) { $window.Show() }
+        if ($window.WindowState -eq "Minimized") { $window.WindowState = "Normal" }
+        $window.Activate() | Out-Null
+    } catch { }
 }
 
 function Hide-ToTray {
-    $window.Hide()
-    $msg = if ($script:Config.Language -eq "FR") { "Réduit dans la zone de notification. Double-clic sur l'icône zombie pour rouvrir." } else { "Minimized to System Tray. Double-click the zombie icon to reopen." }
-    $notifyIcon.ShowBalloonTip(2500, "TAB Save Manager", $msg, [System.Windows.Forms.ToolTipIcon]::Info)
+    if ($script:IsClosing -or $script:WindowClosed) { return }
+    try {
+        $window.Hide()
+        $msg = if ($script:Config.Language -eq "FR") { "Réduit dans la zone de notification. Double-clic sur l'icône zombie pour rouvrir." } else { "Minimized to System Tray. Double-click the zombie icon to reopen." }
+        $notifyIcon.ShowBalloonTip(2500, "TAB Save Manager", $msg, [System.Windows.Forms.ToolTipIcon]::Info)
+    } catch { }
 }
 
 $script:ForceExit = $false
-$notifyIcon.Add_DoubleClick({ Show-MainWindow })
+$script:IsClosing = $false
+$script:WindowClosed = $false
+$notifyIcon.Add_DoubleClick({ if (-not $script:IsClosing -and -not $script:WindowClosed) { Show-MainWindow } })
 $miShow.Add_Click({ Show-MainWindow })
 $miQuit.Add_Click({ $script:ForceExit = $true; $window.Close() })
 
@@ -2494,7 +2504,17 @@ $app = [System.Windows.Application]::Current
 if (-not $app) { $app = New-Object System.Windows.Application }
 $app.ShutdownMode = [System.Windows.ShutdownMode]::OnExplicitShutdown
 
-$window.Add_Closing({ param($s, $e); $app.Shutdown() })
+$window.Add_Closing({
+    param($s, $e)
+    $script:IsClosing = $true
+    try { $statusTimer.Stop(); $healthBarTimer.Stop(); $backupTimer.Stop(); $updateCheckTimer.Stop() } catch { }
+    try { Release-HealthBarKey } catch { }
+    try { $notifyIcon.Visible = $false } catch { }
+})
+$window.Add_Closed({
+    $script:WindowClosed = $true
+    try { $app.Shutdown() } catch { }
+})
 
 try {
     if ($AutoLaunched -and $script:Config.StartInTray) {
