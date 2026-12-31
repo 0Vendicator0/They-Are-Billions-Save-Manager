@@ -1,5 +1,5 @@
 ﻿# ==============================================================================
-# They Are Billions - Save Manager v1.3.4
+# They Are Billions - Save Manager v1.3.6
 # WPF Modern & Steampunk Theme | EN/FR | Custom Maps | GitHub Auto-Updater
 # Compatible Windows PowerShell 5.1+ & PowerShell 7+
 # ==============================================================================
@@ -8,7 +8,7 @@ param(
     [switch]$AutoLaunched
 )
 
-$script:AppVersion = "1.3.4"
+$script:AppVersion = "1.3.6"
 $script:GitHubRepo = "0Vendicator0/They-Are-Billions-Save-Manager"
 
 Add-Type -AssemblyName PresentationFramework
@@ -150,7 +150,7 @@ $script:Strings = @{
         BtnDeleteBackup     = "Delete"
         BtnOpenBackups      = "Open _Backups_TAB"
         MapsHeaderTitle     = "Import Custom Maps (Steam Workshop & Local)"
-        MapsHeaderDesc      = "Paste a Steam Workshop URL or Map ID (downloads via SteamCMD into CustomLevels), or import a local .zip / .zxsav map."
+        MapsHeaderDesc      = "Paste a Steam Workshop URL or Map ID (downloads via SteamCMD into CustomLevels), or import a local .tablevel / .zip / .zxsav map."
         BtnOpenWorkshop     = "Browse Steam Workshop"
         BtnDownloadWorkshop = "Download from Workshop"
         BtnImportLocalMap   = "Import Local (.tablevel / .zip / .zxsav)"
@@ -278,7 +278,7 @@ $script:Strings = @{
         BtnDeleteBackup     = "Supprimer"
         BtnOpenBackups      = "Ouvrir _Backups_TAB"
         MapsHeaderTitle     = "Importer des Custom Maps (Steam Workshop & Local)"
-        MapsHeaderDesc      = "Colle un lien Steam Workshop ou un ID de carte (télécharge via SteamCMD dans CustomLevels), ou importe une carte locale (.zip / .zxsav)."
+        MapsHeaderDesc      = "Colle un lien Steam Workshop ou un ID de carte (télécharge via SteamCMD dans CustomLevels), ou importe une carte locale (.tablevel / .zip / .zxsav)."
         BtnOpenWorkshop     = "Ouvrir Steam Workshop"
         BtnDownloadWorkshop = "Télécharger du Workshop"
         BtnImportLocalMap   = "Importer local (.tablevel / .zip / .zxsav)"
@@ -1698,6 +1698,17 @@ function Write-Log {
     $TxtLog.ScrollToEnd()
 }
 
+$script:DebugLogPath = Join-Path $PSScriptRoot "debug.log"
+function Write-DebugLog {
+    param([string]$Context, [string]$Details)
+    try {
+        $stamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
+        $entry = "[$stamp] [$Context] $Details`r`n"
+        Add-Content -LiteralPath $script:DebugLogPath -Value $entry -Encoding UTF8 -ErrorAction SilentlyContinue
+    } catch { }
+}
+
+
 function Set-ActivePage {
     param([string]$PageName)
     $script:CurrentPage = $PageName
@@ -1911,7 +1922,7 @@ function Refresh-CustomMapsList {
             $rel     = $f.FullName.Substring($mapsDir.Length).TrimStart('\')
             $rows.Add([PSCustomObject]@{
                 Name      = $f.BaseName
-                SizeText  = "$([math]::Round($f.Length / 1KB, 1)) KB"
+                SizeText  = "$([math]::Round($f.Length / 1KB, 1)) " + $(if ($script:Config.Language -eq "FR") { "Ko" } else { "KB" })
                 DateText  = $f.LastWriteTime.ToString("dd/MM/yyyy HH:mm")
                 CheckText = $chkText
                 RelPath   = $rel
@@ -1924,6 +1935,31 @@ function Refresh-CustomMapsList {
     $script:MapsCount = $rows.Count
     $DgMaps.ItemsSource = $rows
     $NavMaps.Content = "$(T 'NavMaps') ($($rows.Count))"
+}
+
+function Get-WorkshopItemTitle {
+    param([string]$WorkshopId)
+    try {
+        $body = "itemcount=1&publishedfileids[0]=$WorkshopId"
+        $resp = Invoke-RestMethod -Method Post -Uri "https://api.steampowered.com/ISteamRemoteStorage/GetPublishedFileDetails/v1/" -Body $body -ContentType "application/x-www-form-urlencoded" -TimeoutSec 6 -ErrorAction Stop
+        $details = $resp.response.publishedfiledetails[0]
+        if ($details -and $details.title) {
+            return [string]$details.title
+        }
+    } catch { }
+    return ""
+}
+
+function ConvertTo-SafeFileName {
+    param([string]$Name, [string]$Fallback)
+    if ([string]::IsNullOrWhiteSpace($Name)) { return $Fallback }
+    $invalid = [System.IO.Path]::GetInvalidFileNameChars()
+    $clean = $Name.Trim()
+    foreach ($c in $invalid) { $clean = $clean.Replace($c, '_') }
+    $clean = ($clean -replace '[!@#$%^&*+=]+', '').Trim()
+    $clean = ($clean -replace '\s+', ' ').Trim()
+    if ([string]::IsNullOrWhiteSpace($clean)) { return $Fallback }
+    return $clean
 }
 
 function Invoke-DownloadWorkshopMap {
@@ -1963,7 +1999,13 @@ function Invoke-DownloadWorkshopMap {
 
     Write-Log "SteamCMD: downloading Workshop item $id (App 644930)..."
     try {
-        $proc = Start-Process -FilePath $steamCmdExe -ArgumentList "+login anonymous +workshop_download_item 644930 $id +quit" -WorkingDirectory $steamCmdDir -Wait -PassThru -WindowStyle Minimized
+        $BtnDownloadWorkshop.IsEnabled = $false
+        $proc = Start-Process -FilePath $steamCmdExe -ArgumentList "+login anonymous +workshop_download_item 644930 $id +quit" -WorkingDirectory $steamCmdDir -PassThru -WindowStyle Minimized
+        while (-not $proc.HasExited) {
+            [System.Windows.Forms.Application]::DoEvents()
+            Start-Sleep -Milliseconds 150
+        }
+        $BtnDownloadWorkshop.IsEnabled = $true
 
         $dlFolder = Join-Path $steamCmdDir "steamapps\workshop\content\644930\$id"
         if (-not (Test-Path -LiteralPath $dlFolder)) {
@@ -1976,21 +2018,26 @@ function Invoke-DownloadWorkshopMap {
         $mapsDir = Get-CustomLevelsDir
         if (-not (Test-Path -LiteralPath $mapsDir)) { New-Item -ItemType Directory -Path $mapsDir -Force | Out-Null }
 
+        $realTitle = Get-WorkshopItemTitle -WorkshopId $id
+        $safeTitle = ConvertTo-SafeFileName -Name $realTitle -Fallback "Workshop_$id"
+
         $files = Get-ChildItem -LiteralPath $dlFolder -File -Recurse
         $copied = 0
         foreach ($f in $files) {
             $destName = $f.Name
-            # Prevent overwriting CustomLevel.TABLEVEL when importing multiple Workshop maps
             if ($f.Name -ieq "CustomLevel.TABLEVEL") {
-                $destName = "Workshop_${id}.TABLEVEL"
+                $destName = "${safeTitle}.TABLEVEL"
             }
             Copy-Item -LiteralPath $f.FullName -Destination (Join-Path $mapsDir $destName) -Force
             $copied++
         }
-        Write-Log "Workshop map $id imported: $copied file(s) copied to CustomLevels."
+        $displayTitle = if ($realTitle) { "$realTitle ($id)" } else { "ID $id" }
+        Write-Log "Workshop map imported: $displayTitle -> $safeTitle.TABLEVEL"
         Refresh-CustomMapsList
-        [System.Windows.MessageBox]::Show("Custom map imported ($copied files copied to CustomLevels)!", "Workshop", "OK", "Information") | Out-Null
+        [System.Windows.MessageBox]::Show("Custom map imported: $displayTitle`r`nSaved as: $safeTitle.TABLEVEL", "Workshop", "OK", "Information") | Out-Null
     } catch {
+        $BtnDownloadWorkshop.IsEnabled = $true
+        Write-DebugLog -Context "WorkshopDownload" -Details ($_.Exception.ToString())
         Write-Log "Workshop download error: $($_.Exception.Message)"
     }
 }
@@ -2069,7 +2116,7 @@ function Refresh-SavesList {
         }
 
         $rows.Add([PSCustomObject]@{
-            Name = $f.Name; FullPath = $f.FullName; SizeText = "$sizeKB KB"; DateText = $dateStr
+            Name = $f.Name; FullPath = $f.FullName; SizeText = "$sizeKB " + $(if ($script:Config.Language -eq "FR") { "Ko" } else { "KB" }); DateText = $dateStr
             CheckText = $chkText; ZipText = $zipText; DiagText = $diag; StatusColor = $color
         })
     }
@@ -2095,7 +2142,7 @@ function Refresh-HistoryList {
 
             $rows.Add([PSCustomObject]@{
                 DateText = $f.LastWriteTime.ToString("dd/MM/yyyy HH:mm:ss"); TypeText = $typeText; TypeColor = $typeColor
-                FileName = $f.Name; SizeText = "$sizeKB KB"; NoteText = $noteText
+                FileName = $f.Name; SizeText = "$sizeKB " + $(if ($script:Config.Language -eq "FR") { "Ko" } else { "KB" }); NoteText = $noteText
                 FolderName = $folderName; FullPath = $f.FullName; ParentDir = $parentDir; BaseName = $f.BaseName
             })
         }
@@ -2428,9 +2475,24 @@ $BtnChangeDir.Add_Click({
     }
 })
 $BtnSaveSettings.Add_Click({
-    $vMin = 25; if ([int]::TryParse($TxtMinKB.Text, [ref]$vMin) -and $vMin -gt 0) { $script:Config.MinKB = $vMin }
-    $vMax = 15; if ([int]::TryParse($TxtMaxKeep.Text, [ref]$vMax) -and $vMax -gt 0) { $script:Config.MaxKeep = $vMax }
-    Save-Config; Update-SettingsUI; Refresh-SavesList; Write-Log "Settings saved."
+    $vMin = 0
+    $vMax = 0
+    $isFr = ($script:Config.Language -eq "FR")
+    if (-not [int]::TryParse($TxtMinKB.Text.Trim(), [ref]$vMin) -or $vMin -le 0) {
+        $msg = if ($isFr) { "La taille minimum (Ko) doit être un nombre entier positif." } else { "Minimum save size (KB) must be a positive whole number." }
+        [System.Windows.MessageBox]::Show($msg, "Validation", "OK", "Warning") | Out-Null
+        $TxtMinKB.Text = [string]$script:Config.MinKB
+        return
+    }
+    if (-not [int]::TryParse($TxtMaxKeep.Text.Trim(), [ref]$vMax) -or $vMax -le 0) {
+        $msg = if ($isFr) { "Le nombre maximum d'Auto-Backups doit être un nombre entier positif." } else { "Maximum Auto-Backups must be a positive whole number." }
+        [System.Windows.MessageBox]::Show($msg, "Validation", "OK", "Warning") | Out-Null
+        $TxtMaxKeep.Text = [string]$script:Config.MaxKeep
+        return
+    }
+    $script:Config.MinKB = $vMin
+    $script:Config.MaxKeep = $vMax
+    Save-Config; Update-SettingsUI; Refresh-SavesList; Write-Log "Settings saved (MinKB=$vMin, MaxKeep=$vMax)."
 })
 $BtnResetSettings.Add_Click({
     Set-LaunchWithGame -Enable $false
@@ -2519,6 +2581,11 @@ $updateCheckTimer.Start()
 $app = [System.Windows.Application]::Current
 if (-not $app) { $app = New-Object System.Windows.Application }
 $app.ShutdownMode = [System.Windows.ShutdownMode]::OnExplicitShutdown
+$app.Add_DispatcherUnhandledException({
+    param($s, $e)
+    Write-DebugLog -Context "DispatcherUnhandledException" -Details ($e.Exception.ToString())
+    $e.Handled = $true
+})
 
 $window.Add_Closing({
     param($s, $e)
