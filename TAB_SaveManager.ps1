@@ -1,5 +1,5 @@
 ﻿# ==============================================================================
-# They Are Billions - Save Manager v1.3.3
+# They Are Billions - Save Manager v1.3.4
 # WPF Modern & Steampunk Theme | EN/FR | Custom Maps | GitHub Auto-Updater
 # Compatible Windows PowerShell 5.1+ & PowerShell 7+
 # ==============================================================================
@@ -8,7 +8,7 @@ param(
     [switch]$AutoLaunched
 )
 
-$script:AppVersion = "1.3.3"
+$script:AppVersion = "1.3.4"
 $script:GitHubRepo = "0Vendicator0/They-Are-Billions-Save-Manager"
 
 Add-Type -AssemblyName PresentationFramework
@@ -153,7 +153,7 @@ $script:Strings = @{
         MapsHeaderDesc      = "Paste a Steam Workshop URL or Map ID (downloads via SteamCMD into CustomLevels), or import a local .zip / .zxsav map."
         BtnOpenWorkshop     = "Browse Steam Workshop"
         BtnDownloadWorkshop = "Download from Workshop"
-        BtnImportLocalMap   = "Import Local (.zip / .zxsav)"
+        BtnImportLocalMap   = "Import Local (.tablevel / .zip / .zxsav)"
         ColMapName          = "Custom Map"
         ColMapPath          = "Location"
         BtnDeleteMap        = "Delete Selected Map"
@@ -281,7 +281,7 @@ $script:Strings = @{
         MapsHeaderDesc      = "Colle un lien Steam Workshop ou un ID de carte (télécharge via SteamCMD dans CustomLevels), ou importe une carte locale (.zip / .zxsav)."
         BtnOpenWorkshop     = "Ouvrir Steam Workshop"
         BtnDownloadWorkshop = "Télécharger du Workshop"
-        BtnImportLocalMap   = "Importer local (.zip / .zxsav)"
+        BtnImportLocalMap   = "Importer local (.tablevel / .zip / .zxsav)"
         ColMapName          = "Carte personnalisée"
         ColMapPath          = "Emplacement"
         BtnDeleteMap        = "Supprimer la carte"
@@ -668,7 +668,7 @@ function Invoke-ApplyUpdate {
         $appDir       = $PSScriptRoot
         $launcher     = Join-Path $appDir "Lancer_TAB_SaveManager.vbs"
         $startupVbs   = $script:StartupVbsPath
-        $restartWatch = if (Test-Path -LiteralPath $startupVbs) { "`$true" } else { "`$false" }
+        $restartWatch = if ($script:Config.LaunchWithGame -and (Test-Path -LiteralPath $startupVbs)) { "`$true" } else { "`$false" }
 
         $updaterCode = @"
 Start-Sleep -Seconds 2
@@ -685,7 +685,9 @@ foreach (`$f in `$filesToUpdate) {
     }
 }
 if ($restartWatch -and (Test-Path -LiteralPath "$startupVbs")) {
-    Start-Process -FilePath "wscript.exe" -ArgumentList '""$startupVbs""' -WindowStyle Hidden
+    try {
+        Start-Process -FilePath "wscript.exe" -ArgumentList "`"$startupVbs`"" -WindowStyle Hidden -ErrorAction SilentlyContinue
+    } catch { }
 }
 if (Test-Path -LiteralPath "$launcher") {
     Start-Process -FilePath "wscript.exe" -ArgumentList '""$launcher""' -WindowStyle Hidden
@@ -1060,7 +1062,7 @@ Remove-Item -LiteralPath "$tempDir" -Recurse -Force -ErrorAction SilentlyContinu
                         <TextBlock x:Name="TxtMapsHeaderDesc" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,0,10"
                                    Text="Paste a Steam Workshop URL or Map ID (downloads automatically via SteamCMD into CustomLevels), or import a local .zip / .zxsav map file."/>
                         <DockPanel>
-                            <Button x:Name="BtnImportLocalMap" DockPanel.Dock="Right" Content="Import Local (.zip / .zxsav)" Style="{StaticResource ActionBtn}" Margin="8,0,0,0"/>
+                            <Button x:Name="BtnImportLocalMap" DockPanel.Dock="Right" Content="Import Local (.tablevel / .zip / .zxsav)" Style="{StaticResource ActionBtn}" Margin="8,0,0,0"/>
                             <Button x:Name="BtnDownloadWorkshop" DockPanel.Dock="Right" Content="Download from Workshop" Style="{StaticResource ActionBtn}" Background="#238636" Margin="8,0,0,0"/>
                             <TextBox x:Name="TxtWorkshopUrl" Padding="8,7" Background="#0F1117" Foreground="#FFFFFF" BorderBrush="#30363D" FontSize="12.5"
                                      ToolTip="https://steamcommunity.com/sharedfiles/filedetails/?id=1234567890"/>
@@ -1892,17 +1894,26 @@ function Refresh-CustomMapsList {
     $rows = New-Object System.Collections.ObjectModel.ObservableCollection[Object]
 
     if (Test-Path -LiteralPath $mapsDir) {
-        $mapFiles = Get-ChildItem -LiteralPath $mapsDir -Filter "*.zxsav" -File -Recurse -ErrorAction SilentlyContinue | Sort-Object Name
+        $mapFiles = Get-ChildItem -LiteralPath $mapsDir -File -Recurse -ErrorAction SilentlyContinue |
+                    Where-Object { $_.Extension.ToLower() -in ".tablevel", ".zxsav" } |
+                    Sort-Object Name
         foreach ($f in $mapFiles) {
             $parent  = Split-Path -Path $f.FullName -Parent
+            $ext     = $f.Extension.ToLower()
             $chkPath = Join-Path $parent ($f.BaseName + ".zxcheck")
-            $hasChk  = Test-Path -LiteralPath $chkPath
+            $chkText = if ($ext -eq ".tablevel") {
+                "TABLEVEL"
+            } elseif (Test-Path -LiteralPath $chkPath) {
+                "OK"
+            } else {
+                "Missing"
+            }
             $rel     = $f.FullName.Substring($mapsDir.Length).TrimStart('\')
             $rows.Add([PSCustomObject]@{
                 Name      = $f.BaseName
                 SizeText  = "$([math]::Round($f.Length / 1KB, 1)) KB"
                 DateText  = $f.LastWriteTime.ToString("dd/MM/yyyy HH:mm")
-                CheckText = if ($hasChk) { "OK" } else { "Missing" }
+                CheckText = $chkText
                 RelPath   = $rel
                 FullPath  = $f.FullName
                 CheckPath = $chkPath
@@ -1956,7 +1967,7 @@ function Invoke-DownloadWorkshopMap {
 
         $dlFolder = Join-Path $steamCmdDir "steamapps\workshop\content\644930\$id"
         if (-not (Test-Path -LiteralPath $dlFolder)) {
-            $failMsg = if ($script:Config.Language -eq "FR") { "Le téléchargement anonyme SteamCMD n'a rien récupéré pour l'ID $id (Valve restreint parfois l'accès anonyme sur TAB).`r`nUtilise 'Importer local (.zip / .zxsav)' comme plan B." } else { "SteamCMD anonymous download returned no files for ID $id (Valve sometimes restricts anonymous downloads for TAB).`r`nUse 'Import Local (.zip / .zxsav)' as a fallback." }
+            $failMsg = if ($script:Config.Language -eq "FR") { "Le téléchargement anonyme SteamCMD n'a rien récupéré pour l'ID $id (Valve restreint parfois l'accès anonyme sur TAB).`r`nUtilise 'Importer local (.tablevel / .zip / .zxsav)' comme plan B." } else { "SteamCMD anonymous download returned no files for ID $id (Valve sometimes restricts anonymous downloads for TAB).`r`nUse 'Import Local (.tablevel / .zip / .zxsav)' as a fallback." }
             Write-Log "Workshop ID $id not downloaded (anonymous access restricted or invalid ID)."
             [System.Windows.MessageBox]::Show($failMsg, "Workshop", "OK", "Warning") | Out-Null
             return
@@ -1968,7 +1979,12 @@ function Invoke-DownloadWorkshopMap {
         $files = Get-ChildItem -LiteralPath $dlFolder -File -Recurse
         $copied = 0
         foreach ($f in $files) {
-            Copy-Item -LiteralPath $f.FullName -Destination (Join-Path $mapsDir $f.Name) -Force
+            $destName = $f.Name
+            # Prevent overwriting CustomLevel.TABLEVEL when importing multiple Workshop maps
+            if ($f.Name -ieq "CustomLevel.TABLEVEL") {
+                $destName = "Workshop_${id}.TABLEVEL"
+            }
+            Copy-Item -LiteralPath $f.FullName -Destination (Join-Path $mapsDir $destName) -Force
             $copied++
         }
         Write-Log "Workshop map $id imported: $copied file(s) copied to CustomLevels."
@@ -1982,7 +1998,7 @@ function Invoke-DownloadWorkshopMap {
 function Invoke-ImportLocalMap {
     $ofd = New-Object System.Windows.Forms.OpenFileDialog
     $ofd.Multiselect = $true
-    $ofd.Filter = "TAB Custom Maps (*.zip;*.zxsav;*.zxcheck)|*.zip;*.zxsav;*.zxcheck|All files (*.*)|*.*"
+    $ofd.Filter = "TAB Custom Maps (*.tablevel;*.zip;*.zxsav;*.zxcheck)|*.tablevel;*.zip;*.zxsav;*.zxcheck|All files (*.*)|*.*"
     if ($ofd.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { return }
 
     $mapsDir = Get-CustomLevelsDir
@@ -1995,7 +2011,7 @@ function Invoke-ImportLocalMap {
             $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("TAB_Map_" + [Guid]::NewGuid().ToString("N"))
             try {
                 [System.IO.Compression.ZipFile]::ExtractToDirectory($file, $tmp)
-                $extracted = Get-ChildItem -LiteralPath $tmp -File -Recurse | Where-Object { $_.Extension -in ".zxsav", ".zxcheck", ".dxlevel", ".png", ".jpg", ".txt" }
+                $extracted = Get-ChildItem -LiteralPath $tmp -File -Recurse | Where-Object { $_.Extension.ToLower() -in ".tablevel", ".zxsav", ".zxcheck", ".dxlevel", ".png", ".jpg", ".txt" }
                 foreach ($ef in $extracted) {
                     Copy-Item -LiteralPath $ef.FullName -Destination (Join-Path $mapsDir $ef.Name) -Force
                     $count++
